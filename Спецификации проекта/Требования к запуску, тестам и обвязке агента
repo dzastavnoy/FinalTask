@@ -1,0 +1,5 @@
+• docker compose up --build: запускает postgres, backend, frontend и nginx в чистом окружении без ручного создания .env. Том pg_data сохраняет БД при перезапуске.
+• Демо-данные: при старте backend накатывает миграции и идемпотентно создаёт пользователей admin / admin123 (admin), worker / worker123 (worker), 6 товаров, 3 получателей и начальный приход.
+• Документация: живой Swagger UI доступен по /docs.
+• Автотесты (pytest): обязательное покрытие конкурентной выдачи последнего остатка (asyncio.gather), сторнирования (успех и запрет при уходе в минус) и RBAC (403 для worker).
+• CI (.github/workflows/ci.yml): прогон ruff check, ruff format --check и pytest с PostgreSQL 16.

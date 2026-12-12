@@ -1,0 +1,36 @@
+
+1. Проектная документация и обвязка AI-агента
+
+• SPEC.md — финальная техническая спецификация: ролевая модель (admin / worker), 7 бизнес-операций, стек технологий, архитектурная и ER-диаграммы (Mermaid), схема БД и свод всех бизнес-ограничений.
+• Системный промпт для GigaChat / GigaCode — готовая инструкция с правилами слоёв, запретом ORM и инвариантами склада.
+• 3 файла правил (Rules):
+  • .agents/rules/01-architecture-sql.md — запрет ORM, параметризованный SQL через Psycopg 3, чистота слоёв, Decimal для количества.
+  • .agents/rules/02-business-invariants.md — сортировка product_id против Deadlock, атомарное списание, валидация типов операций и неизменяемость истории.
+  • .agents/rules/03-security-testing.md — zero-config запуск, проверки require_admin, требования к Ruff и Pytest.
+• 3 навыка (Skills):
+  • .agents/skills/add-warehouse-operation/SKILL.md — пошаговый регламент добавления новой складской операции.
+  • .agents/skills/write-concurrency-test/SKILL.md — регламент написания интеграционных тестов на конкурентность и RBAC.
+  • .agents/skills/create-db-migration/SKILL.md — регламент создания идемпотентных SQL-миграций и обновления сидов.
+
+2. Инфраструктура и развёртывание
+
+• docker-compose.yml — оркестрация postgres:16, backend, frontend и nginx с дефолтными переменными (запуск из коробки без ручного .env), healthcheck для БД и томом pg_data для сохранения данных.
+• nginx/nginx.conf — маршрутизация / на фронтенд и /api, /docs, /openapi.json на FastAPI.
+
+3. База данных и Backend (каркас и ядро)
+
+• backend/migrations/001_init.sql — полный DDL-скрипт создания таблиц (users, products, recipients, stock_balances, stock_operations, stock_operation_items) с индексами, внешними ключами и ограничениями CHECK.
+• backend/pyproject.toml — зависимости проекта (fastapi, uvicorn, psycopg[binary,pool], pyjwt, pwdlib[argon2], pytest, ruff) и настройки линтера/тестов.
+• backend/Dockerfile — сборка контейнера бэкенда на Python 3.12.
+• backend/app/core/config.py — конфигурация приложения через pydantic-settings с дефолтными значениями.
+• backend/app/core/security.py — хеширование и проверка паролей (Argon2 через pwdlib).
+• backend/app/db/migrate.py — автоматическое идемпотентное применение SQL-миграций при старте сервиса.
+• backend/app/db/seed.py — идемпотентная загрузка демо-данных (admin / admin123, worker / worker123, 3 получателя, 6 товаров со штрихкодами и начальный приход).
+• backend/app/services/warehouse_service.py (черновой прототип) — транзакционная логика проведения операций и сторнирования с сортировкой product_id и атомарным UPDATE ... RETURNING.
+• backend/app/main.py — точка входа FastAPI с инициализацией AsyncConnectionPool, запуском миграций/сидов в lifespan, Swagger UI (/docs) и эндпоинтом /api/v1/health.
+
+4. Frontend (стартовый каркас)
+
+• frontend/Dockerfile — двухэтапная сборка React-приложения и раздача статики через Nginx.
+• frontend/package.json — конфигурация и зависимости (react, react-dom, vite, typescript).
+• frontend/index.html, frontend/src/main.tsx, frontend/src/App.tsx — базовая страница-заглушка для проверки связи с /api/v1/health и перехода в Swagger.

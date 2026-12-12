@@ -1,0 +1,114 @@
+---
+description: Архитектура слоёв и правила работы с PostgreSQL через Psycopg 3
+alwaysApply: true
+---
+
+# Rule 1: .agents/rules/01-architecture-sql.md
+
+# Правила архитектуры и работы с БД
+
+1. **Запрет ORM**: используй исключительно `psycopg` (Psycopg 3) с `AsyncConnectionPool` и `dict_row`. Не импортируй SQLAlchemy или другие ORM.
+2. **Параметризация SQL**: передавай все параметры в `cur.execute(query, params)` только через плейсхолдеры `%s`. Использование f-строк при сборке SQL-запросов строго запрещено.
+3. **Чистота слоёв**:
+   - В `app/api/` запрещены прямые вызовы `conn.cursor()` и SQL-текст.
+   - В `app/repositories/` запрещено вызывать `conn.commit()` или `conn.rollback()` — границами транзакций управляет только `app/services/`.
+4. **Типы данных для количества**: для всех количественных полей (`quantity`, `qty_delta`, `min_stock`) в Python используй `decimal.Decimal`, а в PostgreSQL — `NUMERIC(12, 3)`. Не используй `float`.
+
+# Rule 2: .agents/rules/02-business-invariants.md
+---
+description: Бизнес-ограничения складских операций, блокировок и RBAC
+alwaysApply: true
+---
+
+# Бизнес-инварианты склада
+
+1. **Сортировка перед блокировкой**: перед любым изменением `stock_balances` сортируй позиции по `product_id` по возрастанию (`sorted(items, key=lambda x: x.product_id)`), чтобы исключить Deadlock.
+2. **Атомарное списание**: проверяй достаточность остатка непосредственно в `UPDATE stock_balances ... WHERE product_id = %s AND (quantity + %s) >= 0 RETURNING quantity`. Если вернулся `None` — выбрасывай `WarehouseError` с откатом всей транзакции.
+3. **Валидация типов операций**:
+   - `RECEIPT` и `RETURN`: `quantity > 0`.
+   - `ISSUE` и `WRITEOFF`: `quantity > 0`, дельта отрицательная.
+   - `ISSUE` и `RETURN`: `recipient_id` обязателен; для `ISSUE` получатель должен иметь `is_active = TRUE`.
+   - `WRITEOFF` и `ADJUSTMENT`: непустой `comment` обязателен.
+   - Операции по архивным товарам (`is_archived = TRUE`) запрещены.
+4. **Неизменяемость истории**: не пиши `DELETE` для `stock_operations` и `stock_operation_items`. Отмена операции доступна только роли `admin` с обязательным `cancel_reason`.
+
+
+# Rule 3: .agents/rules/03-security-testing.md
+
+---
+description: Стандарты безопасности, запуска из коробки и тестирования
+alwaysApply: true
+---
+
+# Безопасность, конфигурация и качество кода
+
+1. **Zero-config запуск**: все настройки в `app/core/config.py` и `docker-compose.yml` должны иметь безопасные дефолтные значения для локального запуска `docker compose up` без создания `.env`.
+2. **Проверка прав доступа**: эндпоинты изменения каталога, получателей, пользователей и сторнирования обязаны использовать зависимость `Depends(require_admin)`.
+3. **Линтинг и тесты**: весь Python-код должен проходить `ruff check .` и `ruff format --check .`. Любое изменение в `app/services/` должно сопровождаться интеграционным тестом в `backend/tests/`.
+
+
+# Skill 1: .agents/skills/add-warehouse-operation/SKILL.md
+
+---
+name: add-warehouse-operation
+description: Пошаговый регламент добавления новой складской операции или бизнес-правила в Backend
+---
+
+# Навык: Добавление или изменение складской операции
+
+Выполняй шаги строго по порядку:
+
+1. **Сверка со SPEC.md**: проверь требования к типу операции (`op_type`), знаку количества, обязательности `recipient_id`, `comment` и правам доступа (`admin` или `worker`).
+2. **Схема БД (`backend/migrations/`)**: если требуется новый тип операции или колонка, добавь новую SQL-миграцию `00X_*.sql` с `IF NOT EXISTS` и `CHECK`-ограничениями.
+3. **Pydantic-схемы (`backend/app/schemas/`)**: опиши входную и выходную модели, используя `Decimal` для количества и валидаторы Pydantic v2.
+4. **Репозиторий (`backend/app/repositories/`)**: напиши чистые параметризованные SQL-запросы (`%s`) с `row_factory=dict_row`. Не открывай внутри репозитория новую транзакцию.
+5. **Сервисный слой (`backend/app/services/warehouse_service.py`)**:
+   - Проверь активность пользователя и товара (`is_archived = FALSE`).
+   - Отсортируй позиции по `product_id ASC`.
+   - Выполни операции внутри единого блока `async with conn.transaction():`.
+   - Обнови `stock_balances` атомарным `UPDATE ... WHERE (quantity + %s) >= 0 RETURNING quantity`.
+6. **API-роутер (`backend/app/api/v1/`)**: подключи эндпоинт, навесь `Depends(get_current_user)` или `Depends(require_admin)`, преобразуй `WarehouseError` в `HTTPException(status_code=400)`.
+7. **Тесты и линтер**: добавь позитивный и негативный кейсы в `backend/tests/test_operations.py` и запусти `ruff check . && pytest`.
+
+
+# Skill 2: .agents/skills/write-concurrency-test/SKILL.md
+
+---
+name: write-concurrency-test
+description: Написание интеграционных тестов на конкурентность, транзакции и RBAC в Pytest + PostgreSQL
+---
+
+# Навык: Написание интеграционных тестов склада
+
+При покрытии критической логики тестами в `backend/tests/`:
+
+1. **Реальная БД**: используй фикстуру пула соединений к тестовой PostgreSQL из `conftest.py` (не мокай `psycopg` и не используй SQLite).
+2. **Изоляция тестов**: очищай таблицы через `TRUNCATE users, products, recipients, stock_balances, stock_operations, stock_operation_items RESTART IDENTITY CASCADE` перед тестом или используй изолированные сущности.
+3. **Тест конкурентного списания (`asyncio.gather`)**:
+   - Оприходуй 1 единицу товара.
+   - Запусти 2 или более параллельных запроса на выдачу 1 единицы через `await asyncio.gather(..., return_exceptions=True)`.
+   - Убедись, что ровно 1 запрос завершился успехом (`201`), остальные вернули ошибку нехватки товара (`400`), а итоговый остаток в `stock_balances` равен `Decimal("0.000")`.
+4. **Тест атомарности многострочного документа**:
+   - Попробуй провести выдачу двух товаров, где по второму товару остаток недостаточен.
+   - Убедись, что остаток первого товара остался неизменным, а в `stock_operations` не создалось ни одной записи.
+5. **Тест RBAC и сторнирования**:
+   - Проверь, что токен `worker` получает `403 Forbidden` при попытке создать товар или отменить операцию.
+
+
+# Skill 3: .agents/skills/create-db-migration/SKILL.md
+
+
+---
+name: create-db-migration
+description: Создание идемпотентной SQL-миграции и обновление демо-данных (seed)
+---
+
+# Навык: Создание миграции БД и обновление демо-данных
+
+1. **Именование файла**: создай файл в `backend/migrations/` с порядковым префиксом, например `002_add_field.sql`.
+2. **Идемпотентность DDL**: используй конструкции `CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, чтобы повторный запуск `migrate.py` был безопасным.
+3. **Ограничения целостности**: дублируй критические правила на уровне БД через `CHECK`, `NOT NULL`, `UNIQUE` и `FOREIGN KEY ... ON DELETE RESTRICT`.
+4. **Обновление сидов (`backend/app/db/seed.py`)**: если добавлена обязательная колонка или справочник, обнови `seed.py`, сохраняя идемпотентность через `INSERT ... ON CONFLICT DO NOTHING`.
+5. **Проверка**: перезапусти стеки `docker compose down -v && docker compose up --build` и убедись, что приложение стартует без ошибок и загружает демо-данные.
+
+
