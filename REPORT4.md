@@ -175,3 +175,18 @@ useEffect(() => {
 
 - Приложение: **http://localhost:80**
 - Swagger UI: **http://localhost:80/docs**
+
+---
+
+## 6. Публикация на GitHub
+
+### Дата: 2026-12-12
+
+Репозиторий создан и запушен:
+- **URL:** https://github.com/dzastavnoy/FinalTask
+- **Бранч:** master
+- **Коммит:** `2c51e0e` — "ver.1: Warehouse System - full stack with Docker Compose"
+- **Файлов:** 91, строк: 7183
+
+### Исключения из репозитория
+- `.gitignore` в `warehouse_project/backend/` исключает виртуальное окружение (`venv/`, `.venv/`), `__pycache__/`, и другие временные файлы
