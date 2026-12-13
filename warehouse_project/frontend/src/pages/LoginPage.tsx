@@ -19,7 +19,9 @@ export default function LoginPage() {
       await authLogin(login, password);
       navigate("/", { replace: true });
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Ошибка входа");
+      const message = err instanceof Error ? err.message : "Ошибка входа";
+      console.error("[Login] Error:", err);
+      setError(message);
     } finally {
       setLoading(false);
     }

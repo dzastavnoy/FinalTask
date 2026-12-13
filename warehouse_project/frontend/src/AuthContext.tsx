@@ -1,5 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
+import { useNavigate } from "react-router-dom";
 import { User } from "./types";
+import { api } from "./api";
 
 interface AuthContextType {
   user: User | null;
@@ -12,68 +14,93 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+function decodeJwtPayload(token: string): Record<string, unknown> {
+  const parts = token.split(".");
+  if (parts.length !== 3) throw new Error("Invalid token format");
+  const raw = parts[1];
+  const json = raw.replace(/-/g, "+").replace(/_/g, "/");
+  const decoded = atob(json);
+  return JSON.parse(decoded);
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
+  const navigate = useNavigate();
 
+  // Восстановление сессии при загрузке
   useEffect(() => {
     const storedToken = localStorage.getItem("token");
     const storedUser = localStorage.getItem("user");
+    console.log("[Auth] Restore session - token:", !!storedToken, "user:", !!storedUser);
+
     if (storedToken && storedUser) {
       try {
-        const payload = JSON.parse(atob(storedToken.split(".")[1]));
-        const exp = payload.exp * 1000;
+        const payload = decodeJwtPayload(storedToken);
+        const exp = (payload.exp as number) * 1000;
         if (Date.now() < exp) {
           setToken(storedToken);
           setUser(JSON.parse(storedUser));
+          console.log("[Auth] Session restored");
         } else {
+          console.log("[Auth] Token expired, clearing");
           localStorage.removeItem("token");
           localStorage.removeItem("user");
         }
-      } catch {
+      } catch (e) {
+        console.error("[Auth] Failed to restore session:", e);
         localStorage.removeItem("token");
         localStorage.removeItem("user");
       }
     }
   }, []);
 
-  const login = useCallback(async (login: string, password: string) => {
-    const API_BASE = import.meta.env.VITE_API_BASE || "/api/v1";
-    const res = await fetch(`${API_BASE}/auth`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ login, password }),
-    });
+  const login = useCallback(async (loginValue: string, password: string) => {
+    console.log("[Auth] Attempting login:", loginValue);
 
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      throw new Error(data.detail || `Ошибка ${res.status}`);
+    try {
+      const data = await api.login(loginValue, password);
+      console.log("[Auth] API returned data:", data);
+
+      if (!data.access_token) {
+        throw new Error("Сервер не вернул токен");
+      }
+
+      const accessToken = data.access_token;
+
+      // Сохраняем токен
+      localStorage.setItem("token", accessToken);
+      console.log("[Auth] Token saved to localStorage, length:", accessToken.length);
+
+      // Декодируем payload
+      const payload = decodeJwtPayload(accessToken);
+      console.log("[Auth] Decoded payload:", payload);
+
+      const user: User = {
+        id: Number(payload.sub),
+        login: String(payload.login),
+        full_name: String(payload.login),
+        role: payload.role as "admin" | "worker",
+        is_active: true,
+      };
+
+      setUser(user);
+      localStorage.setItem("user", JSON.stringify(user));
+      console.log("[Auth] Login complete, user:", user);
+    } catch (err: unknown) {
+      console.error("[Auth] Login failed:", err);
+      throw err;
     }
-
-    const data = await res.json();
-    setToken(data.access_token);
-    localStorage.setItem("token", data.access_token);
-
-    // Get user info from token
-    const payload = JSON.parse(atob(data.access_token.split(".")[1]));
-    const user: User = {
-      id: payload.sub,
-      login: payload.login,
-      full_name: payload.login,
-      role: payload.role as "admin" | "worker",
-      is_active: true,
-    };
-    setUser(user);
-    localStorage.setItem("user", JSON.stringify(user));
   }, []);
 
   const logout = useCallback(() => {
+    console.log("[Auth] Logging out");
     setToken(null);
     setUser(null);
     localStorage.removeItem("token");
     localStorage.removeItem("user");
-    window.location.href = "/login";
-  }, []);
+    navigate("/login", { replace: true });
+  }, [navigate]);
 
   return (
     <AuthContext.Provider

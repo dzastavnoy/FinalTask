@@ -13,19 +13,26 @@ function getHeaders(token: string | null, extra: Record<string, string> = {}): R
 
 async function request<T>(
   url: string,
-  options: { method?: string; body?: unknown; token?: string | null } = {}
+  options: { method?: string; body?: unknown } = {}
 ): Promise<T> {
-  const { method = "GET", body, token = localStorage.getItem("token") } = options;
+  const { method = "GET", body } = options;
+  const token = localStorage.getItem("token");
+
+  console.log(`[API] ${method} ${url} - token:`, !!token);
+
   const res = await fetch(url, {
     method,
-    headers: getHeaders(token, options.body ? {} : {}),
+    headers: getHeaders(token),
     body: body ? JSON.stringify(body) : undefined,
   });
+
+  console.log(`[API] Response: ${res.status} ${res.statusText} for ${url}`);
 
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
     const message = data.detail || `Ошибка ${res.status}`;
     if (res.status === 401) {
+      console.log("[API] 401 - clearing session");
       localStorage.removeItem("token");
       localStorage.removeItem("user");
       window.location.href = "/login";
