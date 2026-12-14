@@ -87,6 +87,27 @@ async def execute_stock_operation(
                     f"Операции по архивным товарам запрещены (product_id={archived_ids})"
                 )
 
+            # 3.5. Проверяем достаточность остатков для операций уменьшения
+            for item in sorted_items:
+                delta = _calculate_delta(op_type, item.quantity)
+                if delta < 0:
+                    # Для операций уменьшения (ISSUE, WRITEOFF) проверяем остаток
+                    await cur.execute(
+                        """
+                        SELECT quantity
+                        FROM stock_balances
+                        WHERE product_id = %s
+                        """,
+                        (item.product_id,),
+                    )
+                    balance_row = await cur.fetchone()
+                    current_balance = balance_row["quantity"] if balance_row else Decimal("0")
+                    if current_balance < item.quantity:
+                        raise WarehouseError(
+                            f"Недостаточно товара на складе: «{item.product_id}» — "
+                            f"запрошено {item.quantity}, доступно {current_balance}"
+                        )
+
             # 4. Создаём шапку документа
             await cur.execute(
                 """
