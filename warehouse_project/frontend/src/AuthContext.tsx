@@ -70,6 +70,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       // Сохраняем токен
       localStorage.setItem("token", accessToken);
+      setToken(accessToken);
       console.log("[Auth] Token saved to localStorage, length:", accessToken.length);
 
       // Декодируем payload

@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from app.api.deps import get_current_user, require_admin
 from app.repositories import operation_repo
 from app.services.warehouse_service import (
+    OperationItemIn,
     WarehouseError,
     cancel_stock_operation,
     execute_stock_operation,
@@ -57,11 +58,10 @@ async def create_operation(
     recipient_id = body.get("recipient_id")
     comment = body.get("comment")
 
-    normalized_items = []
-    for item in items:
-        normalized_items.append(
-            {"product_id": item["product_id"], "quantity": Decimal(str(item["quantity"]))}
-        )
+    normalized_items = [
+        OperationItemIn(product_id=item["product_id"], quantity=Decimal(str(item["quantity"])))
+        for item in items
+    ]
 
     async with pool.connection() as conn:
         try:

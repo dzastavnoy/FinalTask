@@ -21,7 +21,7 @@ class TokenPayload(BaseModel):
 
 def create_access_token(user_id: int, login: str, role: str) -> str:
     expire = datetime.now(timezone.utc) + timedelta(minutes=settings.access_token_expire_minutes)
-    payload = {"sub": user_id, "login": login, "role": role, "exp": expire}
+    payload = {"sub": str(user_id), "login": login, "role": role, "exp": expire}
     return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
 
 
@@ -40,10 +40,10 @@ async def get_current_user(
             settings.jwt_secret_key,
             algorithms=[settings.jwt_algorithm],
         )
-        user_id = payload.get("sub")
+        user_id = int(payload.get("sub", 0))
         login = payload.get("login")
         role = payload.get("role")
-        if user_id is None or login is None or role is None:
+        if user_id == 0 or not login or not role:
             raise credentials_exception
         token_data = TokenPayload(sub=user_id, login=login, role=role, exp=datetime.fromtimestamp(payload["exp"]))
     except jwt.ExpiredSignatureError:
