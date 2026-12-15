@@ -25,8 +25,13 @@ async def execute_stock_operation(
     items: list[OperationItemIn],
     recipient_id: int | None = None,
     comment: str | None = None,
+    client_operation_id: str | None = None,
 ) -> int:
-    """Проводит складскую операцию в единой транзакции с соблюдением всех инвариантов."""
+    """Проводит складскую операцию в единой транзакции с соблюдением всех инвариантов.
+
+    Если передан client_operation_id и операция с таким ID уже существует
+    и не отменена — возвращает существующую operation_id (идемпотентность).
+    """
     if not items:
         raise WarehouseError("Документ должен содержать хотя бы одну товарную позицию")
 
@@ -42,6 +47,24 @@ async def execute_stock_operation(
 
     async with conn.transaction():
         async with conn.cursor(row_factory=dict_row) as cur:
+            # 0. Проверка идемпотентности по client_operation_id
+            if client_operation_id is not None:
+                await cur.execute(
+                    """
+                    SELECT id, is_cancelled
+                    FROM stock_operations
+                    WHERE client_operation_id = %s
+                    """,
+                    (client_operation_id,),
+                )
+                existing = await cur.fetchone()
+                if existing is not None:
+                    if existing["is_cancelled"]:
+                        raise WarehouseError(
+                            "Повтор отменённой операции с тем же client_operation_id запрещён"
+                        )
+                    return existing["id"]  # Идемпотентный возврат
+
             # 1. Проверяем активность пользователя
             await cur.execute(
                 "SELECT is_active FROM users WHERE id = %s",
@@ -111,11 +134,12 @@ async def execute_stock_operation(
             # 4. Создаём шапку документа
             await cur.execute(
                 """
-                INSERT INTO stock_operations (op_type, user_id, recipient_id, comment)
-                VALUES (%s, %s, %s, %s)
+                INSERT INTO stock_operations (op_type, user_id, recipient_id, comment,
+                                              client_operation_id)
+                VALUES (%s, %s, %s, %s, %s)
                 RETURNING id
                 """,
-                (op_type, user_id, recipient_id, normalized_comment),
+                (op_type, user_id, recipient_id, normalized_comment, client_operation_id),
             )
             operation_id: int = (await cur.fetchone())["id"]
 

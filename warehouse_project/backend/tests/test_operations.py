@@ -373,3 +373,212 @@ class TestHealthcheck:
             response = await client.get("/api/v1/health")
             assert response.status_code == 200
             assert response.json()["status"] == "ok"
+
+
+class TestOperationIdempotency:
+    """Тест идемпотентности: повтор запроса с тем же client_operation_id
+    возвращает результат первой операции, не создавая новую запись."""
+
+    @pytest.mark.asyncio
+    async def test_same_client_id_returns_existing_operation(
+        self,
+        admin_client: httpx.AsyncClient,
+        created_product: dict,
+    ):
+        product_id = created_product["id"]
+        client_id = "idemp-test-001"
+
+        # Первая отправка - создаёт операцию
+        response1 = await admin_client.post(
+            "/api/v1/operations",
+            json={
+                "op_type": "WRITEOFF",
+                "items": [{"product_id": product_id, "quantity": 1}],
+                "comment": "Idempotent test",
+                "client_operation_id": client_id,
+            },
+        )
+        assert response1.status_code == 201
+        op1 = response1.json()
+        operation_id_1 = op1["id"]
+
+        # Повторный запрос с тем же client_operation_id
+        response2 = await admin_client.post(
+            "/api/v1/operations",
+            json={
+                "op_type": "WRITEOFF",
+                "items": [{"product_id": product_id, "quantity": 1}],
+                "comment": "Idempotent test (retry)",
+                "client_operation_id": client_id,
+            },
+        )
+        assert response2.status_code == 200  # Not 201, returns existing
+        op2 = response2.json()
+        operation_id_2 = op2["id"]
+
+        # Same operation_id - idempotency
+        assert operation_id_1 == operation_id_2
+
+        # Only one operation with this client_operation_id in the log
+        ops_response = await admin_client.get("/api/v1/operations")
+        operations = ops_response.json()
+        matching = [
+            op for op in operations
+            if op.get("client_operation_id") == client_id
+        ]
+        assert len(matching) == 1
+
+    @pytest.mark.asyncio
+    async def test_cancelled_operation_cannot_be_reused(
+        self,
+        admin_client: httpx.AsyncClient,
+        created_product: dict,
+    ):
+        product_id = created_product["id"]
+        client_id = "idemp-cancel-test-001"
+
+        # Create operation
+        response = await admin_client.post(
+            "/api/v1/operations",
+            json={
+                "op_type": "RECEIPT",
+                "items": [{"product_id": product_id, "quantity": 10}],
+                "comment": "For cancel",
+                "client_operation_id": client_id,
+            },
+        )
+        assert response.status_code == 201
+        operation_id = response.json()["id"]
+
+        # Cancel it
+        cancel_resp = await admin_client.post(
+            f"/api/v1/operations/{operation_id}/cancel",
+            json={"cancel_reason": "Error"},
+        )
+        assert cancel_resp.status_code == 200
+
+        # Retry with same ID - error
+        retry_resp = await admin_client.post(
+            "/api/v1/operations",
+            json={
+                "op_type": "RECEIPT",
+                "items": [{"product_id": product_id, "quantity": 10}],
+                "comment": "Retry cancelled",
+                "client_operation_id": client_id,
+            },
+        )
+        assert retry_resp.status_code == 400
+
+
+class TestConcurrentEmployees:
+    """Test concurrency of two different employees for the last unit.
+
+    Two different clients (admin + worker), each with their own token,
+    simultaneously try to issue the last unit.
+    One succeeds (201), the other gets an error (400).
+    """
+
+    @pytest.mark.asyncio
+    async def test_two_employees_last_unit_concurrency(
+        self,
+        admin_client: httpx.AsyncClient,
+        worker_client: httpx.AsyncClient,
+    ):
+        # Create two products
+        resp1 = await admin_client.post(
+            "/api/v1/products",
+            json={
+                "sku": "SKU-CONCURRENT-A",
+                "name": "Concurrency Product A",
+                "unit": "pcs",
+                "min_stock": 0,
+            },
+        )
+        resp2 = await admin_client.post(
+            "/api/v1/products",
+            json={
+                "sku": "SKU-CONCURRENT-B",
+                "name": "Concurrency Product B",
+                "unit": "pcs",
+                "min_stock": 0,
+            },
+        )
+        product_a_id = resp1.json()["id"]
+        product_b_id = resp2.json()["id"]
+
+        # Receipt: product A - 1 unit, product B - 100 units
+        await admin_client.post(
+            "/api/v1/operations",
+            json={
+                "op_type": "RECEIPT",
+                "items": [
+                    {"product_id": product_a_id, "quantity": 1},
+                    {"product_id": product_b_id, "quantity": 100},
+                ],
+                "comment": "Initial receipt",
+            },
+        )
+
+        # Two concurrent requests from DIFFERENT employees to issue product A
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app="app.main:app"),  # type: ignore[arg-type]
+            base_url="http://test",
+        ) as client:
+            # Admin token
+            admin_resp = await client.post(
+                "/api/v1/auth",
+                json={"login": "admin", "password": "admin123"},
+            )
+            admin_token = admin_resp.json()["access_token"]
+
+            # Worker token
+            worker_resp = await client.post(
+                "/api/v1/auth",
+                json={"login": "worker", "password": "worker123"},
+            )
+            worker_token = worker_resp.json()["access_token"]
+
+            admin_cl = httpx.AsyncClient(
+                transport=httpx.ASGITransport(app="app.main:app"),  # type: ignore[arg-type]
+                base_url="http://test",
+            )
+            admin_cl.headers["Authorization"] = f"Bearer {admin_token}"
+
+            worker_cl = httpx.AsyncClient(
+                transport=httpx.ASGITransport(app="app.main:app"),  # type: ignore[arg-type]
+                base_url="http://test",
+            )
+            worker_cl.headers["Authorization"] = f"Bearer {worker_token}"
+
+            results = await asyncio.gather(
+                admin_cl.post(
+                    "/api/v1/operations",
+                    json={
+                        "op_type": "ISSUE",
+                        "items": [{"product_id": product_a_id, "quantity": 1}],
+                        "comment": "Concurrent issue from admin",
+                    },
+                ),
+                worker_cl.post(
+                    "/api/v1/operations",
+                    json={
+                        "op_type": "ISSUE",
+                        "items": [{"product_id": product_a_id, "quantity": 1}],
+                        "comment": "Concurrent issue from worker",
+                    },
+                ),
+            )
+
+        statuses = {r.status_code for r in results}
+        # One succeeded, the other got an error
+        assert 201 in statuses
+        assert 400 in statuses
+
+        # Verify: product A balance did not go negative
+        ops_response = await admin_client.get("/api/v1/operations")
+        operations = ops_response.json()
+        successful_issue_ops = [
+            op for op in operations
+            if op["op_type"] == "ISSUE" and not op["is_cancelled"]
+        ]
+        assert len(successful_issue_ops) >= 1

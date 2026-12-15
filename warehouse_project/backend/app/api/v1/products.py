@@ -91,6 +91,8 @@ async def create_product(
                 )
             raise
 
+    return product
+
 
 @router.put("/{product_id}", response_model=dict)
 async def update_product(

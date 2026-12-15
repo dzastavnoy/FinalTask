@@ -22,8 +22,11 @@ async def pool() -> AsyncGenerator[AsyncConnectionPool, None]:
         open=False,
     )
     await p.open()
+    # Initialize the pool on the app state so endpoints can access it
+    app.state.pool = p
     yield p
     await p.close()
+    app.state.pool = None
 
 
 @pytest_asyncio.fixture
@@ -33,7 +36,7 @@ async def conn(pool: AsyncConnectionPool) -> AsyncGenerator[AsyncConnection, Non
 
 
 @pytest_asyncio.fixture
-async def admin_token() -> str:
+async def admin_token(pool: AsyncConnectionPool) -> str:
     """Возвращает JWT токен администратора для тестов."""
     async with AsyncClient(
         transport=ASGITransport(app=app),
@@ -49,7 +52,7 @@ async def admin_token() -> str:
 
 
 @pytest_asyncio.fixture
-async def worker_token() -> str:
+async def worker_token(pool: AsyncConnectionPool) -> str:
     """Возвращает JWT токен сотрудника склада для тестов."""
     async with AsyncClient(
         transport=ASGITransport(app=app),
@@ -65,7 +68,7 @@ async def worker_token() -> str:
 
 
 @pytest_asyncio.fixture
-async def admin_client(admin_token: str) -> AsyncGenerator[AsyncClient, None]:
+async def admin_client(pool: AsyncConnectionPool, admin_token: str) -> AsyncGenerator[AsyncClient, None]:
     """AsyncClient с авторизацией администратора."""
     async with AsyncClient(
         transport=ASGITransport(app=app),
@@ -77,7 +80,7 @@ async def admin_client(admin_token: str) -> AsyncGenerator[AsyncClient, None]:
 
 
 @pytest_asyncio.fixture
-async def worker_client(worker_token: str) -> AsyncGenerator[AsyncClient, None]:
+async def worker_client(pool: AsyncConnectionPool, worker_token: str) -> AsyncGenerator[AsyncClient, None]:
     """AsyncClient с авторизацией сотрудника склада."""
     async with AsyncClient(
         transport=ASGITransport(app=app),

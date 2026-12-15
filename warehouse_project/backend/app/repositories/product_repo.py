@@ -64,6 +64,7 @@ async def create_product(
     min_stock: Decimal,
 ) -> dict:
     async with conn.cursor(row_factory=dict_row) as cur:
+        # Создаём товар
         await cur.execute(
             """
             INSERT INTO products (sku, barcode, name, unit, min_stock)
@@ -72,7 +73,19 @@ async def create_product(
             """,
             (sku, barcode, name, unit, min_stock),
         )
-        return await cur.fetchone()
+        product = await cur.fetchone()
+
+        # Авто-создаём запись в stock_balances с нулевым остатком
+        await cur.execute(
+            """
+            INSERT INTO stock_balances (product_id, quantity)
+            VALUES (%s, 0)
+            ON CONFLICT (product_id) DO NOTHING
+            """,
+            (product["id"],),
+        )
+
+    return product
 
 
 async def update_product(
