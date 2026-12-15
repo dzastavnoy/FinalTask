@@ -1,183 +1,144 @@
-# REPORT6.md — Работа с агентом (Warehouse System)
+# REPORT6.md — Сессия: Идемпотентность операций и исправление баланса
 
-## Описание работы с агентом
+## Дата: 2026-12-15
 
-### Цель агента
+## Цель сессии
 
-Агент предназначен для автоматизированного исправления ошибок и тестирования складского веб-приложения Warehouse System (FastAPI + React + PostgreSQL).
+Реализация идемпотентности операций склада (client_operation_id), автотесты на идемпотентность и конкуренцию, исправление ошибки с отсутствием stock_balances у новых товаров.
 
-### Сценарий работы
+## Выполненные изменения
 
-1. **Получение задачи** — пользователю передаются замечания к проекту (ошибки авторизации, HTTP 401 при валидном токене, проблемы с состоянием React).
+### 1. Миграция базы данных
 
-2. **Анализ кода** — агент изучает структуру проекта, находит проблемные файлы:
-   - `backend/app/api/deps.py` — JWT токены
-   - `frontend/src/AuthContext.tsx` — состояние авторизации
-   - `backend/app/api/v1/operations.py` — создание операций
+**Файл:** `backend/migrations/002_add_client_operation_id.sql`
 
-3. **Исправление ошибок** — агент вносит изменения:
-   - JWT `sub` как строка (совместимость с PyJWT)
-   - Обновление `token` состояния в React после входа
-   - Нормализация items через Pydantic модели
+```sql
+ALTER TABLE stock_operations
+    ADD COLUMN IF NOT EXISTS client_operation_id VARCHAR(64);
 
-4. **Тестирование** — агент запускает Docker Compose и проверяет:
-   - Вход под администратором и сотрудником
-   - Доступ к каталогу товаров
-   - Создание операций (ISSUE, RETURN)
-   - Проверка на дублирование
-
-5. **Фиксация результатов** — создание тега `v1`, написание отчёта.
-
-### Используемые инструменты
-
-- **Docker Compose** — сборка и запуск всего стека
-- **Python urllib** — HTTP-запросы к API (альтернатива curl на Windows)
-- **Git** — контроль версий, теги, commit
-
-### Команды для работы с агентом
-
-```bash
-# Запуск проекта
-cd warehouse_project
-docker compose up --build
-
-# Проверка API
-curl -X POST http://localhost:80/api/v1/auth \
-  -H "Content-Type: application/json" \
-  -d '{"login":"admin","password":"admin123"}'
-
-# Просмотр тегов
-git tag -l
-
-# Логи бэкенда
-docker logs warehouse_backend
+CREATE UNIQUE INDEX IF NOT EXISTS uq_client_operation_id
+    ON stock_operations (client_operation_id)
+    WHERE client_operation_id IS NOT NULL;
 ```
 
-### Демо-доступ
-
-| Роль | Логин | Пароль |
-|------|-------|--------|
-| admin | admin | admin123 |
-| worker | worker | worker123 |
-
-### Структура исправлений
-
-| Файл | Изменение |
-|------|-----------|
-| `backend/app/api/deps.py` | JWT `sub` как строка, `int()` при декодировании |
-| `frontend/src/AuthContext.tsx` | `setToken()` после входа |
-| `backend/app/api/v1/operations.py` | Pydantic `OperationItemIn` вместо dict |
-
----
-
-## Отчёт о сессии (2026-12-14)
-
-### Задача
-
-Исправить ошибки авторизации, тестирование полного цикла операций, проверка бизнес-инвариантов.
-
-### Выполненные исправления
-
-#### 1. JWT авторизация (backend)
-
-**Файл:** `backend/app/api/deps.py`
-
-**Проблема:** Поле `sub` в JWT записывалось как `int`, но PyJWT требует `str`. Токен декодировался невалидным → HTTP 401.
-
-**Исправление:**
-- `create_access_token`: `sub` теперь `str(user_id)`
-- `get_current_user`: декодирование `int(payload.get("sub", 0))`
-
-#### 2. Состояние React (frontend)
-
-**Файл:** `frontend/src/AuthContext.tsx`
-
-**Проблема:** `token` не обновлялся после входа → `isAuthenticated` оставался `false` → доступ к страницам заблокирован.
-
-**Исправление:** Добавлен `setToken(accessToken)` после `localStorage.setItem`.
-
-#### 3. Создание операций (backend)
-
-**Файл:** `backend/app/api/v1/operations.py`
-
-**Проблема:** Items передавались как `list[dict]`, сервис ожидал `list[OperationItemIn]` → HTTP 500.
-
-**Исправление:** Нормализация через Pydantic модели `OperationItemIn`.
-
-#### 4. Поле "Количество" в форме операций (frontend)
-
-**Файл:** `frontend/src/pages/OperationFormPage.tsx`
-
-**Проблема:** Поле количества было заблокировано (`disabled={!selectedProduct}`) до выбора товара из поиска.
-
-**Исправление:** Убран `disabled`, проверка остаётся в кнопке "Добавить".
-
-#### 5. Полная переработка формы операций (frontend)
-
-**Файл:** `frontend/src/pages/OperationFormPage.tsx`
-
-**Проблема:** Неудобный UX — поиск → выбор → ввод → кнопка "+ Добавить" → только тогда активна кнопка "Создать".
-
-**Исправление:**
-- Список всех товаров с чекбоксами
-- Для каждого товара — своё поле количества
-- Кнопка "Создать" активна когда все выбранные товары имеют количество > 0
-- Блок с итоговой информацией перед отправкой
-
-#### 6. Проверка остатков на складе (backend)
+### 2. Сервис операций — идемпотентность
 
 **Файл:** `backend/app/services/warehouse_service.py`
 
-**Проблема:** Нет проверки доступного остатка ДО создания операции. Можно было указать количество больше, чем на складе.
+- Добавлен параметр `client_operation_id: str | None = None` в `execute_stock_operation()`
+- Перед созданием операции — проверка наличия записи с таким ID
+- Если найдена и не отменена → возвращается существующий `operation_id` (HTTP 200)
+- Если отменена → ошибка HTTP 400
 
-**Исправление:** Добавлена проверка `stock_balances` для операций ISSUE/WRITEOFF. Если `current_balance < quantity` — ошибка HTTP 400 с сообщением о доступном остатке.
+### 3. API — приём client_operation_id
 
-### Тестирование
+**Файл:** `backend/app/api/v1/operations.py`
 
-#### Вход и доступ к каталогу
+- Эндпоинт POST `/api/v1/operations` принимает `client_operation_id` из тела запроса
+- Передаёт его в `execute_stock_operation()`
 
-| Роль | Логин | Пароль | Вход | Каталог |
-|------|-------|--------|------|---------|
-| Admin | admin | admin123 | ✅ HTTP 200 | ✅ HTTP 200 |
-| Worker | worker | worker123 | ✅ HTTP 200 | ✅ HTTP 200 |
+### 4. Фронтенд — генерация UUID
 
-#### Операции (администратор)
+**Файл:** `frontend/src/api.ts`
 
-- ✅ RECEIPT — приём товара
-- ✅ ISSUE — выдача товара
-- ✅ RETURN — возврат товара
-- ✅ Список операций отображается корректно
+- Экспортирована функция `generateClientId()` через `crypto.randomUUID()`
 
-#### Операции (сотрудник)
+**Файл:** `frontend/src/pages/OperationFormPage.tsx`
 
-- ✅ ISSUE — выдача товара
-- ✅ RETURN — возврат товара
-- ✅ Просмотр операций
+- Генерация UUID при загрузке формы
+- Передача `client_operation_id` в каждом запросе на создание операции
 
-#### Проверка на дублирование
+### 5. Авто-создание stock_balances
 
-- ✅ Повторный запрос на выдачу создаёт новую операцию, а не дублирует данные
-- ✅ В каждой операции нет дублирующихся товаров
+**Файл:** `backend/app/repositories/product_repo.py`
 
-#### Бизнес-инварианты
+- После INSERT в `products` автоматически создаётся запись в `stock_balances` с `quantity = 0`
 
-- ✅ **Дублирование товаров** — в рамках одной операции один товар не может быть указан дважды (HTTP 400)
-- ✅ **Недостаточно товара** — выдача/списание больше, чем есть на складе, запрещена (HTTP 400 с сообщением о доступном остатке)
-- ✅ **Проверка остатков** — выполняется ДО создания операции, а не в процессе UPDATE
+### 6. Исправление conftest.py
 
-### Git-история сессии
+**Файл:** `backend/tests/conftest.py`
 
-| Commit | Описание |
-|--------|----------|
-| `f32d33f` | fix: JWT authorization flow and operation creation bugs |
-| `3ecae69` | fix: add stock balance validation and duplicate product check |
+- Фикстуры `admin_token` и `worker_token` теперь зависят от `pool`
+- `app.state.pool` инициализируется в фикстуре `pool`
 
-### Тег
+### 7. Автотесты
 
-**v1:** `git tag v1` — исправленная версия с рабочим JWT и состоянием авторизации
+**Файл:** `backend/tests/test_operations.py`
 
----
+Добавлены два новых класса:
 
-## Ссылка на тег
+#### TestOperationIdempotency
 
-**Тег v1:** `git tag v1` — исправленная версия с рабочим JWT и состоянием авторизации
+| Метод | Описание |
+|---|---|
+| `test_same_client_id_returns_existing_operation` | Повтор с тем же `client_operation_id` → HTTP 200, та же `operation_id`, одна запись в журнале |
+| `test_cancelled_operation_cannot_be_reused` | Повтор отменённой операции с тем же ID → HTTP 400 |
+
+#### TestConcurrentEmployees
+
+| Метод | Описание |
+|---|---|
+| `test_two_employees_last_unit_concurrency` | Два разных клиента (admin + worker), каждый со своим токеном, одновременно выдают последнюю единицу. Один проходит (201), другой получает ошибку (400) |
+
+### 8. Исправление create_product
+
+**Файл:** `backend/app/api/v1/products.py`
+
+- Добавлен `return product` — функция теперь возвращает созданный товар в HTTP-ответе
+
+## Файлы, изменённые в сессии
+
+| Файл | Действие |
+|---|---|
+| `backend/migrations/002_add_client_operation_id.sql` | Создан |
+| `backend/app/services/warehouse_service.py` | Изменён |
+| `backend/app/api/v1/operations.py` | Изменён |
+| `backend/app/repositories/product_repo.py` | Изменён |
+| `backend/app/api/v1/products.py` | Изменён |
+| `backend/tests/conftest.py` | Изменён |
+| `backend/tests/test_operations.py` | Изменён (добавлены 2 класса тестов) |
+| `frontend/src/api.ts` | Изменён |
+| `frontend/src/pages/OperationFormPage.tsx` | Изменён |
+| `REPORT.md` | Обновлён |
+
+## Запуск тестов
+
+```bash
+cd warehouse_project/backend
+.venv\Scripts\Activate.ps1
+pytest tests/test_operations.py::TestOperationIdempotency -v
+pytest tests/test_operations.py::TestConcurrentEmployees -v
+```
+
+## Проверка через веб-интерфейс
+
+### Идемпотентность (двойной клик)
+
+1. Войти как `admin / admin123`
+2. Перейти на **«Выдача»** (📤)
+3. Выбрать товар, указать количество, выбрать получателя
+4. Нажать **«Создать выдачу»** дважды (имитация двойного клика)
+5. **Ожидание:** одна операция в журнале, остаток уменьшился на 1
+
+### Конкуренция двух сотрудников
+
+1. Открыть два браузера
+2. **Браузер 1:** `admin / admin123` → Выдача
+3. **Браузер 2:** `worker / worker123` → Выдача
+4. Выбрать один и тот же товар (последняя единица)
+5. Нажать **«Создать выдачу»** одновременно
+6. **Ожидание:** один получил успех, другой — ошибку, в журнале одна операция
+
+## Git-история сессии
+
+| Файл | Описание |
+|---|---|
+| `002_add_client_operation_id.sql` | Миграция для client_operation_id |
+| `warehouse_service.py` | Идемпотентность |
+| `operations.py` | Приём client_operation_id |
+| `product_repo.py` | Авто-создание stock_balances |
+| `products.py` | Фикс return product |
+| `conftest.py` | Фикс pool для тестов |
+| `test_operations.py` | Тесты идемпотентности и конкуренции |
+| `api.ts` | generateClientId() |
+| `OperationFormPage.tsx` | Передача client_operation_id |

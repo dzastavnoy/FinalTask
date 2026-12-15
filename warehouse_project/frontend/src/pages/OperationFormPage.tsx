@@ -1,14 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { useAuth } from "../AuthContext";
-import type { Operation, Product, Recipient } from "../types";
-
-interface SearchItem {
-  id: number;
-  name: string;
-  sku: string;
-  barcode: string | null;
-  unit: string;
-}
+import { generateClientId } from "../api";
+import type { Product, Recipient } from "../types";
 
 type OpType = "RECEIPT" | "ISSUE";
 
@@ -16,17 +9,15 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
   const { isAdmin } = useAuth();
   const [products, setProducts] = useState<Product[]>([]);
   const [recipients, setRecipients] = useState<Recipient[]>([]);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchResults, setSearchResults] = useState<SearchItem[]>([]);
-  const [selectedProduct, setSelectedProduct] = useState<SearchItem | null>(null);
-  const [quantity, setQuantity] = useState("");
+  const [selectedProductIds, setSelectedProductIds] = useState<Set<number>>(new Set());
+  const [quantities, setQuantities] = useState<Record<number, string>>({});
   const [selectedRecipient, setSelectedRecipient] = useState<number | "">("");
   const [comment, setComment] = useState("");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState("");
-  const [items, setItems] = useState<{ product_id: number; name: string; quantity: number; unit: string }[]>([]);
+  const [clientId, setClientId] = useState<string>("");
 
   const loadData = useCallback(async () => {
     const token = localStorage.getItem("token");
@@ -49,54 +40,26 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
 
   useEffect(() => {
     loadData();
+    setClientId(generateClientId());
   }, [loadData]);
 
-  const handleSearch = async () => {
-    if (!searchQuery.trim()) {
-      setSearchResults([]);
-      return;
-    }
-    const token = localStorage.getItem("token");
-    if (!token) return;
-    try {
-      const res = await fetch(`/api/v1/products/search?q=${encodeURIComponent(searchQuery)}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json();
-      setSearchResults(data);
-    } catch {
-      // ignore
+  const handleProductSelect = (productId: number) => {
+    setSelectedProductIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(productId)) {
+        next.delete(productId);
+      } else {
+        next.add(productId);
+      }
+      return next;
+    });
+    if (!quantities[productId]) {
+      setQuantities((prev) => ({ ...prev, [productId]: "" }));
     }
   };
 
-  const handleBarcodeSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await handleSearch();
-  };
-
-  const selectProduct = (item: SearchItem) => {
-    setSelectedProduct(item);
-    setSearchQuery("");
-    setSearchResults([]);
-  };
-
-  const addItem = () => {
-    if (!selectedProduct || !quantity || Number(quantity) <= 0) return;
-    setItems((prev) => [
-      ...prev,
-      {
-        product_id: selectedProduct.id,
-        name: selectedProduct.name,
-        quantity: Number(quantity),
-        unit: selectedProduct.unit,
-      },
-    ]);
-    setSelectedProduct(null);
-    setQuantity("");
-  };
-
-  const removeItem = (index: number) => {
-    setItems((prev) => prev.filter((_, i) => i !== index));
+  const handleQuantityChange = (productId: number, value: string) => {
+    setQuantities((prev) => ({ ...prev, [productId]: value }));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -104,10 +67,20 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
     setError("");
     setSuccess(false);
 
-    if (items.length === 0) {
-      setError("Добавьте хотя бы одну товарную позицию");
+    const selectedProducts = products.filter((p) => selectedProductIds.has(p.id));
+    if (selectedProducts.length === 0) {
+      setError("Выберите хотя бы одну товарную позицию");
       return;
     }
+
+    for (const product of selectedProducts) {
+      const qty = quantities[product.id];
+      if (!qty || Number(qty) <= 0) {
+        setError(`Укажите количество для "${product.name}"`);
+        return;
+      }
+    }
+
     if (opType === "ISSUE" && !selectedRecipient) {
       setError("Укажите получателя");
       return;
@@ -118,9 +91,15 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
     if (!token) return;
 
     try {
+      const items = selectedProducts.map((p) => ({
+        product_id: p.id,
+        quantity: Number(quantities[p.id]),
+      }));
+
       const body: Record<string, unknown> = {
         op_type: opType,
-        items: items.map((item) => ({ product_id: item.product_id, quantity: item.quantity })),
+        items,
+        client_operation_id: clientId,
       };
       if (opType === "ISSUE" && selectedRecipient) {
         body.recipient_id = Number(selectedRecipient);
@@ -141,7 +120,8 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
       }
 
       setSuccess(true);
-      setItems([]);
+      setSelectedProductIds(new Set());
+      setQuantities({});
       setSelectedRecipient("");
       setComment("");
     } catch (err: unknown) {
@@ -156,6 +136,9 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
   }
 
   const isReceipt = opType === "RECEIPT";
+
+  const selectedProducts = products.filter((p) => selectedProductIds.has(p.id));
+  const allQuantitiesFilled = selectedProducts.length > 0 && selectedProducts.every((p) => quantities[p.id] && Number(quantities[p.id]) > 0);
 
   return (
     <div className="space-y-6">
@@ -180,84 +163,57 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
         )}
 
         <form onSubmit={handleSubmit} className="space-y-6">
-          {/* Поиск товара */}
+          {/* Список товаров */}
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-2">
-              Поиск товара (название, SKU, штрихкод)
+              Выберите товарные позиции
             </label>
-            <form onSubmit={handleBarcodeSubmit} className="flex gap-2 mb-3">
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="flex-1 px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
-                placeholder="Введите штрихкод или название..."
-              />
-              <button type="submit" className="px-4 py-2 bg-gray-100 hover:bg-gray-200 rounded-lg text-sm font-medium transition">
-                Найти
-              </button>
-            </form>
-
-            {searchResults.length > 0 && (
-              <div className="border border-gray-200 rounded-lg divide-y max-h-48 overflow-y-auto">
-                {searchResults.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => selectProduct(item)}
-                    className="w-full text-left px-4 py-2 hover:bg-blue-50 transition text-sm"
-                  >
-                    <div className="font-medium">{item.name}</div>
-                    <div className="text-gray-500 text-xs">
-                      SKU: {item.sku} {item.barcode && `| ШК: ${item.barcode}`}
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {selectedProduct && (
-              <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 mt-2">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="font-medium text-blue-900">{selectedProduct.name}</div>
-                    <div className="text-sm text-blue-600">SKU: {selectedProduct.sku} | {selectedProduct.unit}</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => { setSelectedProduct(null); }}
-                    className="text-blue-600 hover:text-blue-800 text-sm"
-                  >
-                    ✕
-                  </button>
+            <div className="border border-gray-200 rounded-lg divide-y max-h-80 overflow-y-auto">
+              {products.length === 0 && (
+                <div className="px-4 py-6 text-center text-gray-400 text-sm">
+                  Нет товаров
                 </div>
-              </div>
-            )}
-          </div>
-
-          {/* Количество и добавление */}
-          <div className="flex gap-3 items-end">
-            <div className="flex-1">
-              <label className="block text-sm font-medium text-gray-700 mb-1">Количество</label>
-              <input
-                type="number"
-                value={quantity}
-                onChange={(e) => setQuantity(e.target.value)}
-                min="0.001"
-                step="any"
-                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
-                placeholder="0"
-                disabled={!selectedProduct}
-              />
+              )}
+              {products.map((product) => {
+                const isSelected = selectedProductIds.has(product.id);
+                return (
+                  <div
+                    key={product.id}
+                    className={`px-4 py-3 flex items-center gap-4 transition ${
+                      isSelected ? "bg-blue-50 border-l-4 border-blue-500" : "hover:bg-gray-50"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => handleProductSelect(product.id)}
+                      className="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <div className="font-medium text-sm text-gray-800 truncate">
+                        {product.name}
+                      </div>
+                      <div className="text-xs text-gray-500">
+                        SKU: {product.sku} {product.barcode && `| ШК: ${product.barcode}`}
+                      </div>
+                    </div>
+                    <div className="text-xs text-gray-400">{product.unit}</div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-gray-500">Кол-во:</span>
+                      <input
+                        type="number"
+                        value={quantities[product.id] || ""}
+                        onChange={(e) => handleQuantityChange(product.id, e.target.value)}
+                        min="0.001"
+                        step="any"
+                        placeholder="0"
+                        className="w-24 px-2 py-1 border border-gray-300 rounded text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                      />
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-            <button
-              type="button"
-              onClick={addItem}
-              disabled={!selectedProduct || !quantity || Number(quantity) <= 0}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 text-white rounded-lg text-sm font-medium transition"
-            >
-              + Добавить
-            </button>
           </div>
 
           {/* Получатель (только для выдачи) */}
@@ -271,7 +227,9 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
               >
                 <option value="">Выберите получателя</option>
                 {recipients.filter((r) => r.is_active).map((r) => (
-                  <option key={r.id} value={r.id}>{r.name}{r.department ? ` (${r.department})` : ""}</option>
+                  <option key={r.id} value={r.id}>
+                    {r.name}{r.department ? ` (${r.department})` : ""}
+                  </option>
                 ))}
               </select>
             </div>
@@ -289,24 +247,19 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
             />
           </div>
 
-          {/* Список добавленных позиций */}
-          {items.length > 0 && (
-            <div>
-              <h3 className="text-sm font-medium text-gray-700 mb-2">Позиции ({items.length})</h3>
-              <div className="border border-gray-200 rounded-lg divide-y">
-                {items.map((item, index) => (
-                  <div key={index} className="flex items-center justify-between px-4 py-2">
-                    <div>
-                      <span className="text-sm font-medium">{item.name}</span>
-                      <span className="text-gray-500 text-sm ml-2">× {item.quantity} {item.unit}</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => removeItem(index)}
-                      className="text-red-500 hover:text-red-700 text-sm"
-                    >
-                      ✕
-                    </button>
+          {/* Итоговая информация */}
+          {selectedProducts.length > 0 && (
+            <div className="bg-gray-50 border border-gray-200 rounded-lg p-4">
+              <h3 className="text-sm font-medium text-gray-700 mb-2">
+                Выбрано позиций: {selectedProducts.length}
+              </h3>
+              <div className="space-y-1">
+                {selectedProducts.map((p) => (
+                  <div key={p.id} className="flex justify-between text-sm">
+                    <span className="text-gray-600 truncate mr-2">{p.name}</span>
+                    <span className="text-gray-800 font-medium whitespace-nowrap">
+                      {quantities[p.id] || "—"} {p.unit}
+                    </span>
                   </div>
                 ))}
               </div>
@@ -315,7 +268,7 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
 
           <button
             type="submit"
-            disabled={submitting || items.length === 0}
+            disabled={submitting || !allQuantitiesFilled}
             className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 text-white font-medium py-2.5 rounded-lg transition"
           >
             {submitting ? "Создание..." : `Создать ${isReceipt ? "приход" : "выдачу"}`}

@@ -32,6 +32,54 @@
 - **backend/app/api/v1/operations.py** — нормализация изменена на создание Pydantic моделей `OperationItemIn`
 - Добавлен импорт `OperationItemIn` из `warehouse_service`
 
+### 4. Отсутствие возврата товара из create_product
+
+**Проблема:** При создании нового товара через админ-панель возвращался пустой ответ (None), фронтенд считал это ошибкой.
+
+**Причина:** В `products.py` функция `create_product` создавала товар в БД, но не возвращала его в HTTP-ответе (отсутствовал `return product`).
+
+**Исправление:**
+
+- **backend/app/api/v1/products.py** — добавлен `return product` после создания товара
+
+### 5. Идемпотентность операций (client_operation_id)
+
+**Требование:** Повторная выдача (двойной клик, сетевой сбой) должна возвращать результат первой операции, а не создавать новую.
+
+**Что сделано:**
+
+- **backend/migrations/002_add_client_operation_id.sql** — добавлена колонка `client_operation_id VARCHAR(64)` с уникальным индексом
+- **backend/app/services/warehouse_service.py** — параметр `client_operation_id` в `execute_stock_operation()`: проверка наличия операции с таким ID, возврат существующей (идемпотентность)
+- **backend/app/api/v1/operations.py** — приём `client_operation_id` из тела запроса
+- **frontend/src/api.ts** — функция `generateClientId()` (через `crypto.randomUUID()`)
+- **frontend/src/pages/OperationFormPage.tsx** — генерация UUID при загрузке формы, передача в запросе
+
+**Автотесты:**
+
+| Класс | Метод | Что проверяет |
+|---|---|---|
+| `TestOperationIdempotency` | `test_same_client_id_returns_existing_operation` | Повтор с тем же ID → HTTP 200, та же `operation_id`, одна запись |
+| `TestOperationIdempotency` | `test_cancelled_operation_cannot_be_reused` | Повтор отменённой операции → HTTP 400 |
+| `TestConcurrentEmployees` | `test_two_employees_last_unit_concurrency` | admin + worker одновременно выдают последнюю единицу → 201 + 400 |
+
+### 6. Авто-создание stock_balances при создании товара
+
+**Проблема:** Новый товар не имел записи в `stock_balances`, бэкенд видел баланс = 0 и блокировал выдачу.
+
+**Причина:** `product_repo.create_product()` не создавал запись в `stock_balances`.
+
+**Исправление:**
+
+- **backend/app/repositories/product_repo.py** — после INSERT в `products` автоматически создаётся запись в `stock_balances` с `quantity = 0`
+
+### 7. Исправление conftest.py для тестов
+
+**Проблема:** Фикстуры `admin_token` и `worker_token` не имели зависимости от `pool`, поэтому `app.state.pool` не был инициализирован.
+
+**Исправление:**
+
+- **backend/tests/conftest.py** — добавлена зависимость от `pool`, инициализация `app.state.pool` в фикстуре
+
 ## Тестирование
 
 ### Вход и доступ к каталогу
@@ -58,6 +106,15 @@
 
 - ✅ Повторный запрос на выдачу создаёт новую операцию, а не дублирует данные
 - ✅ В каждой операции нет дублирующихся товаров
+
+### Идемпотентность
+
+- ✅ Повтор с тем же `client_operation_id` → HTTP 200, та же `operation_id`
+- ✅ Отменённая операция не может быть повторена → HTTP 400
+
+### Конкуренция
+
+- ✅ Два сотрудника (admin + worker) одновременно выдают последнюю единицу → 201 + 400
 
 ### Бизнес-инварианты
 
@@ -100,3 +157,4 @@ docker compose up --build
 ## Теги
 
 - **v1** — исправленная версия с рабочим JWT и состоянием авторизации
+- **v2** — идемпотентность операций, авто-создание stock_balances, фикс create_product

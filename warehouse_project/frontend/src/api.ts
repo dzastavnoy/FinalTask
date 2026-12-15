@@ -1,5 +1,10 @@
 const API_BASE = "/api/v1";
 
+/** Генерация уникального идентификатора клиента для идемпотентности */
+export function generateClientId(): string {
+  return crypto.randomUUID();
+}
+
 function getHeaders(token: string | null, extra: Record<string, string> = {}): Record<string, string> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -81,6 +86,7 @@ export const api = {
     items: { product_id: number; quantity: number }[];
     recipient_id?: number;
     comment?: string;
+    client_operation_id?: string;
   }) => request<Operation>(`${API_BASE}/operations`, { method: "POST", body: data }),
   cancelOperation: (id: number, cancel_reason: string) =>
     request<Operation>(`${API_BASE}/operations/${id}/cancel`, {
