@@ -12,10 +12,13 @@ export default function DashboardPage() {
     { id: "operations", label: "Операции", icon: "📋" },
     { id: "receipt", label: "Приёмка", icon: "📥" },
     { id: "issue", label: "Выдача", icon: "📤" },
+    { id: "transfer", label: "Перемещение", icon: "🔄" },
+    { id: "reports", label: "Отчёты", icon: "📊" },
     ...(isAdmin
       ? [
           { id: "products", label: "Товары", icon: "📦" },
           { id: "recipients", label: "Получатели", icon: "🏢" },
+          { id: "warehouses", label: "Склады", icon: "🏭" },
         ]
       : []),
   ];
@@ -96,6 +99,15 @@ export default function DashboardPage() {
             </div>
           </Link>
         )}
+        {activeTab === "transfer" && (
+          <Link to="/transfer" className="block">
+            <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-8 text-center hover:shadow-md transition cursor-pointer">
+              <span className="text-4xl block mb-3">🔄</span>
+              <h2 className="text-lg font-semibold text-gray-800 mb-2">Перемещение товара</h2>
+              <p className="text-gray-500">Перенос ТМЦ между складами</p>
+            </div>
+          </Link>
+        )}
         {activeTab === "products" && (
           <Link to="/products" className="block">
             <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-8 text-center hover:shadow-md transition cursor-pointer">
@@ -111,6 +123,24 @@ export default function DashboardPage() {
               <span className="text-4xl block mb-3">🏢</span>
               <h2 className="text-lg font-semibold text-gray-800 mb-2">Управление получателями</h2>
               <p className="text-gray-500">Справочник отделов и объектов</p>
+            </div>
+          </Link>
+        )}
+        {activeTab === "warehouses" && (
+          <Link to="/warehouses" className="block">
+            <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-8 text-center hover:shadow-md transition cursor-pointer">
+              <span className="text-4xl block mb-3">🏭</span>
+              <h2 className="text-lg font-semibold text-gray-800 mb-2">Управление складами</h2>
+              <p className="text-gray-500">Справочник складов и филиалов</p>
+            </div>
+          </Link>
+        )}
+        {activeTab === "reports" && (
+          <Link to="/reports" className="block">
+            <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-8 text-center hover:shadow-md transition cursor-pointer">
+              <span className="text-4xl block mb-3">📊</span>
+              <h2 className="text-lg font-semibold text-gray-800 mb-2">Отчёты</h2>
+              <p className="text-gray-500">Приёмка, выдача, остатки по складам</p>
             </div>
           </Link>
         )}
@@ -151,7 +181,7 @@ function OperationsPanel() {
               </tr>
             </thead>
             <tbody>
-              {operations.map((op) => (
+              {operations.slice(0, 20).map((op) => (
                 <tr key={op.id} className="border-b border-gray-100">
                   <td className="py-2 font-mono text-gray-600">#{op.id}</td>
                   <td className="py-2">
@@ -184,6 +214,7 @@ function OpTypeBadge({ type }: { type: string }) {
     RETURN: "bg-blue-100 text-blue-700",
     WRITEOFF: "bg-orange-100 text-orange-700",
     ADJUSTMENT: "bg-purple-100 text-purple-700",
+    TRANSFER: "bg-teal-100 text-teal-700",
   };
   const labels: Record<string, string> = {
     RECEIPT: "Приёмка",
@@ -191,6 +222,7 @@ function OpTypeBadge({ type }: { type: string }) {
     RETURN: "Возврат",
     WRITEOFF: "Списание",
     ADJUSTMENT: "Инвентаризация",
+    TRANSFER: "Перемещение",
   };
   return (
     <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${colors[type] || "bg-gray-100 text-gray-700"}`}>

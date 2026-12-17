@@ -221,7 +221,7 @@ export default function ProductsPage() {
                   <th className="pb-3 font-medium">Штрихкод</th>
                   <th className="pb-3 font-medium">Название</th>
                   <th className="pb-3 font-medium">Ед.</th>
-                  <th className="pb-3 font-medium">Мин. остаток</th>
+                  <th className="pb-3 font-medium">Остатки по складам</th>
                   <th className="pb-3 font-medium">Статус</th>
                   {isAdmin && <th className="pb-3 font-medium">Действия</th>}
                 </tr>
@@ -233,7 +233,27 @@ export default function ProductsPage() {
                     <td className="py-3 font-mono text-gray-500">{p.barcode || "—"}</td>
                     <td className="py-3 font-medium text-gray-800">{p.name}</td>
                     <td className="py-3 text-gray-600">{p.unit}</td>
-                    <td className="py-3 text-gray-600">{p.min_stock}</td>
+                    <td className="py-3">
+                      {p.balances && p.balances.length > 0 ? (
+                        <div className="flex flex-wrap gap-1">
+                          {p.balances.map((b) => (
+                            <span
+                              key={b.warehouse_id}
+                              className={`px-2 py-0.5 rounded-full text-xs ${
+                                b.quantity > 0
+                                  ? "bg-green-100 text-green-700"
+                                  : "bg-gray-100 text-gray-500"
+                              }`}
+                              title={`${b.warehouse_name}: ${b.quantity}`}
+                            >
+                              {b.warehouse_name}: {b.quantity}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-gray-400">—</span>
+                      )}
+                    </td>
                     <td className="py-3">
                       {p.is_archived ? (
                         <span className="px-2 py-0.5 bg-gray-100 text-gray-600 rounded-full text-xs">Архив</span>

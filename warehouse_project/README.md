@@ -32,6 +32,16 @@ docker compose up --build -d
 | **API Swagger** | http://localhost/docs | Интерактивная документация FastAPI |
 | **PostgreSQL** | localhost:5432 | База данных (для отладки) |
 
+### Демо-склады
+
+При первом запуске автоматически создаются 3 склада:
+
+| Склад | Описание |
+|---|---|
+| Основной склад | Главный склад по умолчанию |
+| Склад Юг | Южный филиал |
+| Склад Север | Северный филиал |
+
 ### Остановка
 
 ```bash
@@ -190,6 +200,11 @@ warehouse_project/
 │   │   ├── db/                 # Migrate, seed
 │   │   ├── repositories/       # SQL-запросы
 │   │   ├── schemas/            # Pydantic модели
+│   │   │   ├── auth.py
+│   │   │   ├── operation.py
+│   │   │   ├── product.py
+│   │   │   ├── recipient.py
+│   │   │   └── warehouse.py
 │   │   ├── services/           # Бизнес-логика
 │   │   └── main.py             # FastAPI app
 │   ├── tests/                  # pytest + httpx

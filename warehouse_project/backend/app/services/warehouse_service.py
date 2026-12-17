@@ -1,11 +1,10 @@
-from decimal import Decimal
 from typing import Literal
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
-OpType = Literal["RECEIPT", "ISSUE", "RETURN", "WRITEOFF", "ADJUSTMENT"]
+OpType = Literal["RECEIPT", "ISSUE", "RETURN", "WRITEOFF", "ADJUSTMENT", "TRANSFER"]
 
 
 class WarehouseError(Exception):
@@ -14,7 +13,7 @@ class WarehouseError(Exception):
 
 class OperationItemIn(BaseModel):
     product_id: int
-    quantity: Decimal = Field(ne=0)
+    quantity: int
 
 
 async def execute_stock_operation(
@@ -26,11 +25,16 @@ async def execute_stock_operation(
     recipient_id: int | None = None,
     comment: str | None = None,
     client_operation_id: str | None = None,
+    warehouse_id: int | None = None,
+    source_warehouse_id: int | None = None,
+    target_warehouse_id: int | None = None,
 ) -> int:
     """Проводит складскую операцию в единой транзакции с соблюдением всех инвариантов.
 
-    Если передан client_operation_id и операция с таким ID уже существует
-    и не отменена — возвращает существующую operation_id (идемпотентность).
+    Для обычных операций (RECEIPT, ISSUE, RETURN, WRITEOFF, ADJUSTMENT):
+        - warehouse_id обязателен
+    Для операции TRANSFER:
+        - source_warehouse_id и target_warehouse_id обязательны и должны различаться
     """
     if not items:
         raise WarehouseError("Документ должен содержать хотя бы одну товарную позицию")
@@ -41,6 +45,16 @@ async def execute_stock_operation(
 
     normalized_comment = comment.strip() if comment else None
     _validate_operation_header(op_type, recipient_id, normalized_comment)
+
+    # Валидация складов
+    if op_type == "TRANSFER":
+        if source_warehouse_id is None or target_warehouse_id is None:
+            raise WarehouseError("Для операции TRANSFER необходимо указать source_warehouse_id и target_warehouse_id")
+        if source_warehouse_id == target_warehouse_id:
+            raise WarehouseError("Перемещение на тот же склад запрещено")
+    else:
+        if warehouse_id is None:
+            raise WarehouseError(f"Для операции {op_type} необходимо указать warehouse_id")
 
     # Сортируем позиции по возрастанию product_id для исключения Deadlock
     sorted_items = sorted(items, key=lambda x: x.product_id)
@@ -63,7 +77,7 @@ async def execute_stock_operation(
                         raise WarehouseError(
                             "Повтор отменённой операции с тем же client_operation_id запрещён"
                         )
-                    return existing["id"]  # Идемпотентный возврат
+                    return existing["id"]
 
             # 1. Проверяем активность пользователя
             await cur.execute(
@@ -86,7 +100,7 @@ async def execute_stock_operation(
                 if op_type == "ISSUE" and not recipient_row["is_active"]:
                     raise WarehouseError("Выдача деактивированному получателю запрещена")
 
-            # 3. Проверяем существование и неархивность всех товаров сразу (в порядке ID)
+            # 3. Проверяем существование и неархивность всех товаров
             sorted_ids = [item.product_id for item in sorted_items]
             await cur.execute(
                 """
@@ -110,75 +124,180 @@ async def execute_stock_operation(
                     f"Операции по архивным товарам запрещены (product_id={archived_ids})"
                 )
 
-            # 3.5. Проверяем достаточность остатков для операций уменьшения
-            for item in sorted_items:
-                delta = _calculate_delta(op_type, item.quantity)
-                if delta < 0:
-                    # Для операций уменьшения (ISSUE, WRITEOFF) проверяем остаток
+            # 4. Проверка складов
+            if op_type == "TRANSFER":
+                for wh_id in (source_warehouse_id, target_warehouse_id):
                     await cur.execute(
-                        """
-                        SELECT quantity
-                        FROM stock_balances
-                        WHERE product_id = %s
-                        """,
-                        (item.product_id,),
+                        "SELECT id, is_active FROM warehouses WHERE id = %s",
+                        (wh_id,),
                     )
-                    balance_row = await cur.fetchone()
-                    current_balance = balance_row["quantity"] if balance_row else Decimal("0")
-                    if current_balance < item.quantity:
-                        raise WarehouseError(
-                            f"Недостаточно товара на складе: «{item.product_id}» — "
-                            f"запрошено {item.quantity}, доступно {current_balance}"
-                        )
+                    wh_row = await cur.fetchone()
+                    if wh_row is None or not wh_row["is_active"]:
+                        raise WarehouseError(f"Склад id={wh_id} не найден или деактивирован")
+            else:
+                await cur.execute(
+                    "SELECT id, is_active FROM warehouses WHERE id = %s",
+                    (warehouse_id,),
+                )
+                wh_row = await cur.fetchone()
+                if wh_row is None or not wh_row["is_active"]:
+                    raise WarehouseError(f"Склад id={warehouse_id} не найден или деактивирован")
 
-            # 4. Создаём шапку документа
+            # 5. Проверка достаточности остатков
+            if op_type == "TRANSFER":
+                # Для TRANSFER проверяем только на складе-источнике
+                for item in sorted_items:
+                    delta = _calculate_delta(op_type, item.quantity)
+                    if delta < 0:
+                        await cur.execute(
+                            """
+                            SELECT quantity
+                            FROM stock_balances
+                            WHERE product_id = %s AND warehouse_id = %s
+                            """,
+                            (item.product_id, source_warehouse_id),
+                        )
+                        balance_row = await cur.fetchone()
+                        current_balance = int(balance_row["quantity"]) if balance_row else 0
+                        if current_balance < item.quantity:
+                            raise WarehouseError(
+                                f"Недостаточно товара на складе {source_warehouse_id}: "
+                                f"«{item.product_id}» — запрошено {item.quantity}, "
+                                f"доступно {current_balance}"
+                            )
+            else:
+                # Для обычных операций проверяем на warehouse_id
+                for item in sorted_items:
+                    delta = _calculate_delta(op_type, item.quantity)
+                    if delta < 0:
+                        await cur.execute(
+                            """
+                            SELECT quantity
+                            FROM stock_balances
+                            WHERE product_id = %s AND warehouse_id = %s
+                            """,
+                            (item.product_id, warehouse_id),
+                        )
+                        balance_row = await cur.fetchone()
+                        current_balance = int(balance_row["quantity"]) if balance_row else 0
+                        if current_balance < item.quantity:
+                            raise WarehouseError(
+                                f"Недостаточно товара на складе: «{item.product_id}» — "
+                                f"запрошено {item.quantity}, доступно {current_balance}"
+                            )
+
+            # 6. Создаём шапку документа
             await cur.execute(
                 """
                 INSERT INTO stock_operations (op_type, user_id, recipient_id, comment,
-                                              client_operation_id)
-                VALUES (%s, %s, %s, %s, %s)
+                                              client_operation_id, source_warehouse_id,
+                                              target_warehouse_id)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
                 RETURNING id
                 """,
-                (op_type, user_id, recipient_id, normalized_comment, client_operation_id),
+                (op_type, user_id, recipient_id, normalized_comment,
+                 client_operation_id, source_warehouse_id, target_warehouse_id),
             )
             operation_id: int = (await cur.fetchone())["id"]
 
-            # 5. Обновляем остатки и пишем строки движения
-            for item in sorted_items:
-                delta = _calculate_delta(op_type, item.quantity)
+            # 7. Обновляем остатки и пишем строки движения
+            if op_type == "TRANSFER":
+                # Перемещение: уменьшаем на источнике, увеличиваем на получателе
+                for item in sorted_items:
+                    qty = item.quantity
 
-                await cur.execute(
-                    """
-                    INSERT INTO stock_balances (product_id, quantity)
-                    VALUES (%s, 0)
-                    ON CONFLICT (product_id) DO NOTHING
-                    """,
-                    (item.product_id,),
-                )
+                    # Уменьшаем на складе-источнике
+                    await cur.execute(
+                        """
+                        UPDATE stock_balances
+                        SET quantity = quantity - %s,
+                            updated_at = NOW()
+                        WHERE product_id = %s AND warehouse_id = %s
+                          AND (quantity - %s) >= 0
+                        RETURNING quantity
+                        """,
+                        (qty, item.product_id, source_warehouse_id, qty),
+                    )
+                    if await cur.fetchone() is None:
+                        raise WarehouseError(
+                            f"Недостаточно товара на складе-источнике (product_id={item.product_id})"
+                        )
 
-                await cur.execute(
-                    """
-                    UPDATE stock_balances
-                    SET quantity = quantity + %s,
-                        updated_at = NOW()
-                    WHERE product_id = %s
-                      AND (quantity + %s) >= 0
-                    RETURNING quantity
-                    """,
-                    (delta, item.product_id, delta),
-                )
-                if await cur.fetchone() is None:
-                    raise WarehouseError(
-                        f"Недостаточно товара на складе (product_id={item.product_id})"
+                    # Увеличиваем на складе-получателе
+                    await cur.execute(
+                        """
+                        INSERT INTO stock_balances (product_id, warehouse_id, quantity)
+                        VALUES (%s, %s, 0)
+                        ON CONFLICT (product_id, warehouse_id) DO NOTHING
+                        """,
+                        (item.product_id, target_warehouse_id),
                     )
 
-                await cur.execute(
-                    """
-                    INSERT INTO stock_operation_items (operation_id, product_id, qty_delta)
-                    VALUES (%s, %s, %s)
-                    """,
-                    (operation_id, item.product_id, delta),
-                )
+                    await cur.execute(
+                        """
+                        UPDATE stock_balances
+                        SET quantity = quantity + %s,
+                            updated_at = NOW()
+                        WHERE product_id = %s AND warehouse_id = %s
+                        RETURNING quantity
+                        """,
+                        (qty, item.product_id, target_warehouse_id),
+                    )
+
+                    # Запись на складе-источнике (отрицательная дельта)
+                    await cur.execute(
+                        """
+                        INSERT INTO stock_operation_items (operation_id, product_id, warehouse_id, qty_delta)
+                        VALUES (%s, %s, %s, %s)
+                        """,
+                        (operation_id, item.product_id, source_warehouse_id, -qty),
+                    )
+
+                    # Запись на складе-получателе (положительная дельта)
+                    await cur.execute(
+                        """
+                        INSERT INTO stock_operation_items (operation_id, product_id, warehouse_id, qty_delta)
+                        VALUES (%s, %s, %s, %s)
+                        """,
+                        (operation_id, item.product_id, target_warehouse_id, qty),
+                    )
+            else:
+                # Обычные операции: один склад
+                for item in sorted_items:
+                    delta = _calculate_delta(op_type, item.quantity)
+
+                    await cur.execute(
+                        """
+                        INSERT INTO stock_balances (product_id, warehouse_id, quantity)
+                        VALUES (%s, %s, 0)
+                        ON CONFLICT (product_id, warehouse_id) DO NOTHING
+                        """,
+                        (item.product_id, warehouse_id),
+                    )
+
+                    await cur.execute(
+                        """
+                        UPDATE stock_balances
+                        SET quantity = quantity + %s,
+                            updated_at = NOW()
+                        WHERE product_id = %s AND warehouse_id = %s
+                          AND (quantity + %s) >= 0
+                        RETURNING quantity
+                        """,
+                        (delta, item.product_id, warehouse_id, delta),
+                    )
+                    if await cur.fetchone() is None:
+                        raise WarehouseError(
+                            f"Недостаточно товара на складе (product_id={item.product_id})"
+                        )
+
+                    await cur.execute(
+                        """
+                        INSERT INTO stock_operation_items (operation_id, product_id, warehouse_id, qty_delta)
+                        VALUES (%s, %s, %s, %s)
+                        """,
+                        (operation_id, item.product_id, warehouse_id, delta),
+                    )
 
     return operation_id
 
@@ -206,10 +325,10 @@ async def cancel_stock_operation(
             if admin_row is None or not admin_row["is_active"] or admin_row["role"] != "admin":
                 raise WarehouseError("Отмена операций доступна только активному администратору")
 
-            # 2. Блокируем шапку операции от конкурентной повторной отмены
+            # 2. Блокируем шапку операции
             await cur.execute(
                 """
-                SELECT id, is_cancelled
+                SELECT id, op_type, is_cancelled, source_warehouse_id, target_warehouse_id
                 FROM stock_operations
                 WHERE id = %s
                 FOR UPDATE
@@ -222,13 +341,15 @@ async def cancel_stock_operation(
             if op_row["is_cancelled"]:
                 raise WarehouseError("Операция уже была отменена ранее")
 
+            op_type = op_row["op_type"]
+
             # 3. Загружаем позиции в порядке возрастания product_id
             await cur.execute(
                 """
-                SELECT product_id, qty_delta
+                SELECT product_id, warehouse_id, qty_delta
                 FROM stock_operation_items
                 WHERE operation_id = %s
-                ORDER BY product_id ASC
+                ORDER BY product_id ASC, warehouse_id ASC
                 """,
                 (operation_id,),
             )
@@ -242,18 +363,19 @@ async def cancel_stock_operation(
                     UPDATE stock_balances
                     SET quantity = quantity + %s,
                         updated_at = NOW()
-                    WHERE product_id = %s
+                    WHERE product_id = %s AND warehouse_id = %s
                       AND (quantity + %s) >= 0
                     RETURNING quantity
                     """,
-                    (reverse_delta, item["product_id"], reverse_delta),
+                    (reverse_delta, item["product_id"], item["warehouse_id"], reverse_delta),
                 )
                 if await cur.fetchone() is None:
                     raise WarehouseError(
-                        f"Невозможно отменить операцию: товар (id={item['product_id']}) уже израсходован"
+                        f"Невозможно отменить операцию: товар (id={item['product_id']}) "
+                        f"на складе {item['warehouse_id']} уже израсходован"
                     )
 
-            # 5. Фиксируем сторнирование в документе (без физического удаления)
+            # 5. Фиксируем сторнирование
             await cur.execute(
                 """
                 UPDATE stock_operations
@@ -282,7 +404,7 @@ def _validate_operation_header(
         raise WarehouseError(f"Для операции {op_type} обязателен комментарий с указанием причины")
 
 
-def _calculate_delta(op_type: OpType, qty: Decimal) -> Decimal:
+def _calculate_delta(op_type: OpType, qty: int) -> int:
     if op_type in ("RECEIPT", "RETURN"):
         if qty <= 0:
             raise WarehouseError(f"Количество для операции {op_type} должно быть больше 0")
@@ -293,6 +415,7 @@ def _calculate_delta(op_type: OpType, qty: Decimal) -> Decimal:
             raise WarehouseError(f"Количество для операции {op_type} должно быть больше 0")
         return -qty
 
-    if qty == 0:
-        raise WarehouseError("Дельта инвентаризации (ADJUSTMENT) не может быть равна 0")
+    # TRANSFER: дельта зависит от склада
+    if qty <= 0:
+        raise WarehouseError(f"Количество для операции {op_type} должно быть больше 0")
     return qty

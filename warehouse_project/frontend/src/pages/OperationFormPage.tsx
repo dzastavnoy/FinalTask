@@ -1,17 +1,21 @@
 import { useState, useEffect, useCallback } from "react";
 import { useAuth } from "../AuthContext";
 import { generateClientId } from "../api";
-import type { Product, Recipient } from "../types";
+import type { Product, Recipient, Warehouse } from "../types";
 
-type OpType = "RECEIPT" | "ISSUE";
+type OpType = "RECEIPT" | "ISSUE" | "TRANSFER";
 
 export default function OperationFormPage({ opType }: { opType: OpType }) {
   const { isAdmin } = useAuth();
   const [products, setProducts] = useState<Product[]>([]);
   const [recipients, setRecipients] = useState<Recipient[]>([]);
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [selectedProductIds, setSelectedProductIds] = useState<Set<number>>(new Set());
   const [quantities, setQuantities] = useState<Record<number, string>>({});
   const [selectedRecipient, setSelectedRecipient] = useState<number | "">("");
+  const [selectedWarehouse, setSelectedWarehouse] = useState<number | "">("");
+  const [sourceWarehouse, setSourceWarehouse] = useState<number | "">("");
+  const [targetWarehouse, setTargetWarehouse] = useState<number | "">("");
   const [comment, setComment] = useState("");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -23,14 +27,17 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
     const token = localStorage.getItem("token");
     if (!token) return;
     try {
-      const [prodRes, recRes] = await Promise.all([
+      const [prodRes, recRes, whRes] = await Promise.all([
         fetch("/api/v1/products", { headers: { Authorization: `Bearer ${token}` } }),
         fetch("/api/v1/recipients", { headers: { Authorization: `Bearer ${token}` } }),
+        fetch("/api/v1/warehouses", { headers: { Authorization: `Bearer ${token}` } }),
       ]);
       const prodData = await prodRes.json();
       const recData = await recRes.json();
+      const whData = await whRes.json();
       setProducts(prodData);
       setRecipients(recData);
+      setWarehouses(whData);
     } catch {
       // ignore
     } finally {
@@ -62,6 +69,9 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
     setQuantities((prev) => ({ ...prev, [productId]: value }));
   };
 
+  const isTransfer = opType === "TRANSFER";
+  const isReceipt = opType === "RECEIPT";
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
@@ -75,13 +85,30 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
 
     for (const product of selectedProducts) {
       const qty = quantities[product.id];
-      if (!qty || Number(qty) <= 0) {
+      const numQty = parseInt(qty, 10);
+      if (!qty || isNaN(numQty) || numQty <= 0) {
         setError(`Укажите количество для "${product.name}"`);
         return;
       }
     }
 
-    if (opType === "ISSUE" && !selectedRecipient) {
+    if (!isTransfer && !selectedWarehouse) {
+      setError("Укажите склад");
+      return;
+    }
+
+    if (isTransfer) {
+      if (!sourceWarehouse || !targetWarehouse) {
+        setError("Укажите склад-источник и склад-получатель");
+        return;
+      }
+      if (sourceWarehouse === targetWarehouse) {
+        setError("Склад-источник и склад-получатель должны различаться");
+        return;
+      }
+    }
+
+    if (!isTransfer && opType === "ISSUE" && !selectedRecipient) {
       setError("Укажите получателя");
       return;
     }
@@ -93,7 +120,7 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
     try {
       const items = selectedProducts.map((p) => ({
         product_id: p.id,
-        quantity: Number(quantities[p.id]),
+        quantity: parseInt(quantities[p.id], 10),
       }));
 
       const body: Record<string, unknown> = {
@@ -101,7 +128,15 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
         items,
         client_operation_id: clientId,
       };
-      if (opType === "ISSUE" && selectedRecipient) {
+
+      if (isTransfer) {
+        body.source_warehouse_id = Number(sourceWarehouse);
+        body.target_warehouse_id = Number(targetWarehouse);
+      } else {
+        body.warehouse_id = Number(selectedWarehouse);
+      }
+
+      if (!isTransfer && opType === "ISSUE" && selectedRecipient) {
         body.recipient_id = Number(selectedRecipient);
       }
       if (comment) {
@@ -123,6 +158,9 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
       setSelectedProductIds(new Set());
       setQuantities({});
       setSelectedRecipient("");
+      setSelectedWarehouse("");
+      setSourceWarehouse("");
+      setTargetWarehouse("");
       setComment("");
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Ошибка при создании операции");
@@ -135,19 +173,31 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
     return <div className="flex items-center justify-center h-64"><p className="text-gray-400">Загрузка...</p></div>;
   }
 
-  const isReceipt = opType === "RECEIPT";
-
   const selectedProducts = products.filter((p) => selectedProductIds.has(p.id));
-  const allQuantitiesFilled = selectedProducts.length > 0 && selectedProducts.every((p) => quantities[p.id] && Number(quantities[p.id]) > 0);
+  const allQuantitiesFilled = selectedProducts.length > 0 && selectedProducts.every((p) => {
+    const qty = quantities[p.id];
+    return qty && !isNaN(parseInt(qty, 10)) && parseInt(qty, 10) > 0;
+  });
+
+  const activeWarehouses = warehouses.filter((w) => w.is_active);
+  const activeRecipients = recipients.filter((r) => r.is_active);
 
   return (
     <div className="space-y-6">
       <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
         <h2 className="text-lg font-semibold text-gray-800 mb-1">
-          {isReceipt ? "📥 Приёмка товара" : "📤 Выдача товара"}
+          {isTransfer
+            ? "Перемещение товара"
+            : isReceipt
+            ? "Приёмка товара"
+            : "Выдача товара"}
         </h2>
         <p className="text-sm text-gray-500 mb-6">
-          {isReceipt ? "Оприходование товара на склад" : "Передача ТМЦ конкретному получателю"}
+          {isTransfer
+            ? "Перенос ТМЦ между складами"
+            : isReceipt
+            ? "Оприходование товара на склад"
+            : "Передача ТМЦ конкретному получателю"}
         </p>
 
         {success && (
@@ -163,6 +213,63 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
         )}
 
         <form onSubmit={handleSubmit} className="space-y-6">
+          {/* Склад (для обычных операций) */}
+          {!isTransfer && (
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Склад *</label>
+              <select
+                value={selectedWarehouse}
+                onChange={(e) => setSelectedWarehouse(e.target.value)}
+                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+              >
+                <option value="">Выберите склад</option>
+                {activeWarehouses.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Склады для перемещения */}
+          {isTransfer && (
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Склад-источник *</label>
+                <select
+                  value={sourceWarehouse}
+                  onChange={(e) => setSourceWarehouse(e.target.value)}
+                  className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                >
+                  <option value="">Выберите</option>
+                  {activeWarehouses.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Склад-получатель *</label>
+                <select
+                  value={targetWarehouse}
+                  onChange={(e) => setTargetWarehouse(e.target.value)}
+                  className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                >
+                  <option value="">Выберите</option>
+                  {activeWarehouses
+                    .filter((w) => w.id !== Number(sourceWarehouse))
+                    .map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            </div>
+          )}
+
           {/* Список товаров */}
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-2">
@@ -196,6 +303,14 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
                       <div className="text-xs text-gray-500">
                         SKU: {product.sku} {product.barcode && `| ШК: ${product.barcode}`}
                       </div>
+                      {/* Остатки по складам */}
+                      <div className="text-xs text-gray-400 mt-1">
+                        {product.balances?.map((b) => (
+                          <span key={b.warehouse_id} className="mr-2">
+                            {b.warehouse_name}: <strong>{b.quantity}</strong>
+                          </span>
+                        ))}
+                      </div>
                     </div>
                     <div className="text-xs text-gray-400">{product.unit}</div>
                     <div className="flex items-center gap-2">
@@ -204,8 +319,8 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
                         type="number"
                         value={quantities[product.id] || ""}
                         onChange={(e) => handleQuantityChange(product.id, e.target.value)}
-                        min="0.001"
-                        step="any"
+                        min="1"
+                        step="1"
                         placeholder="0"
                         className="w-24 px-2 py-1 border border-gray-300 rounded text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
                       />
@@ -217,7 +332,7 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
           </div>
 
           {/* Получатель (только для выдачи) */}
-          {!isReceipt && (
+          {!isTransfer && !isReceipt && (
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">Получатель *</label>
               <select
@@ -226,7 +341,7 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
                 className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
               >
                 <option value="">Выберите получателя</option>
-                {recipients.filter((r) => r.is_active).map((r) => (
+                {activeRecipients.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.name}{r.department ? ` (${r.department})` : ""}
                   </option>
@@ -271,7 +386,11 @@ export default function OperationFormPage({ opType }: { opType: OpType }) {
             disabled={submitting || !allQuantitiesFilled}
             className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 text-white font-medium py-2.5 rounded-lg transition"
           >
-            {submitting ? "Создание..." : `Создать ${isReceipt ? "приход" : "выдачу"}`}
+            {submitting
+              ? "Создание..."
+              : isTransfer
+              ? "Создать перемещение"
+              : `Создать ${isReceipt ? "приход" : "выдачу"}`}
           </button>
         </form>
       </div>

@@ -2,8 +2,13 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../AuthContext";
 
+const ACCOUNTS = [
+  { label: "admin", password: "admin123" },
+  { label: "worker", password: "worker123" },
+];
+
 export default function LoginPage() {
-  const [login, setLogin] = useState("");
+  const [account, setAccount] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -16,7 +21,13 @@ export default function LoginPage() {
     setLoading(true);
 
     try {
-      await authLogin(login, password);
+      const selected = ACCOUNTS.find((a) => a.label === account);
+      if (!selected) {
+        setError("Выберите учетную запись");
+        setLoading(false);
+        return;
+      }
+      await authLogin(selected.label, password);
       navigate("/", { replace: true });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Ошибка входа";
@@ -48,16 +59,23 @@ export default function LoginPage() {
           )}
 
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Логин</label>
-            <input
-              type="text"
-              value={login}
-              onChange={(e) => setLogin(e.target.value)}
+            <label className="block text-sm font-medium text-gray-700 mb-1">Учетная запись</label>
+            <select
+              value={account}
+              onChange={(e) => {
+                setAccount(e.target.value);
+                setPassword("");
+              }}
               className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition"
-              placeholder="Введите логин"
               required
-              autoComplete="username"
-            />
+            >
+              <option value="">Выберите учетную запись</option>
+              {ACCOUNTS.map((a) => (
+                <option key={a.label} value={a.label}>
+                  {a.label}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div>
@@ -70,24 +88,18 @@ export default function LoginPage() {
               placeholder="Введите пароль"
               required
               autoComplete="current-password"
+              disabled={!account}
             />
           </div>
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || !account}
             className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white font-medium py-2.5 rounded-lg transition"
           >
             {loading ? "Вход..." : "Войти"}
           </button>
         </form>
-
-        <div className="mt-6 pt-4 border-t border-gray-200 text-center text-sm text-gray-500">
-          <p>Демо-доступ:</p>
-          <p className="font-mono mt-1">
-            admin / admin123 &nbsp;|&nbsp; worker / worker123
-          </p>
-        </div>
       </div>
     </div>
   );

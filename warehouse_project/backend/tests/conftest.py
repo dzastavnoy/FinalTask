@@ -1,4 +1,5 @@
 import asyncio
+import sys
 from collections.abc import AsyncGenerator
 
 import pytest
@@ -8,7 +9,14 @@ from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
 from app.core.config import settings
+from app.db.migrate import apply_migrations
 from app.main import app
+
+# Fix for Windows: psycopg_pool doesn't support ProactorEventLoop
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(
+        asyncio.WindowsSelectorEventLoopPolicy()
+    )
 
 TEST_DB_URL = settings.database_url
 
@@ -24,6 +32,9 @@ async def pool() -> AsyncGenerator[AsyncConnectionPool, None]:
     await p.open()
     # Initialize the pool on the app state so endpoints can access it
     app.state.pool = p
+    # Apply migrations to test database
+    async with p.connection() as conn:
+        await apply_migrations(conn)
     yield p
     await p.close()
     app.state.pool = None
@@ -92,8 +103,20 @@ async def worker_client(pool: AsyncConnectionPool, worker_token: str) -> AsyncGe
 
 
 @pytest_asyncio.fixture
+async def default_warehouse_id(admin_client: AsyncClient) -> int:
+    """Возвращает ID первого активного склада."""
+    resp = await admin_client.get("/api/v1/warehouses")
+    warehouses = resp.json()
+    for wh in warehouses:
+        if wh["is_active"]:
+            return wh["id"]
+    return warehouses[0]["id"]
+
+
+@pytest_asyncio.fixture
 async def created_product(
     admin_client: AsyncClient,
+    default_warehouse_id: int,
 ) -> AsyncGenerator[dict, None]:
     """Создаёт тестовый товар и возвращает его данные."""
     response = await admin_client.post(
@@ -115,6 +138,7 @@ async def created_product(
         json={
             "op_type": "RECEIPT",
             "items": [{"product_id": product["id"], "quantity": 100}],
+            "warehouse_id": default_warehouse_id,
             "comment": "Начальный остаток для теста",
         },
     )
@@ -127,6 +151,7 @@ async def created_product(
         json={
             "op_type": "WRITEOFF",
             "items": [{"product_id": product["id"], "quantity": 100}],
+            "warehouse_id": default_warehouse_id,
             "comment": "Очистка теста",
         },
     )

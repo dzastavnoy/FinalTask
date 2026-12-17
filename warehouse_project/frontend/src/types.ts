@@ -15,6 +15,22 @@ export interface Product {
   min_stock: number;
   is_archived: boolean;
   created_at: string;
+  balances?: WarehouseBalance[];
+}
+
+export interface WarehouseBalance {
+  product_id: number;
+  product_name: string;
+  warehouse_id: number;
+  warehouse_name: string;
+  quantity: number;
+}
+
+export interface Warehouse {
+  id: number;
+  name: string;
+  is_active: boolean;
+  created_at?: string;
 }
 
 export interface Recipient {
@@ -28,6 +44,7 @@ export interface OperationItem {
   id: number;
   operation_id: number;
   product_id: number;
+  warehouse_id: number | null;
   qty_delta: number;
 }
 
@@ -42,6 +59,8 @@ export interface Operation {
   cancelled_at: string | null;
   cancel_reason: string | null;
   created_at: string;
+  source_warehouse_id: number | null;
+  target_warehouse_id: number | null;
   items: OperationItem[];
 }
 
@@ -51,4 +70,14 @@ export interface OperationWithDetails extends Operation {
   recipient_name?: string;
   user_login?: string;
   qty_delta_abs?: number;
+}
+
+export interface ReportRow {
+  [key: string]: string | number | null | undefined;
+}
+
+export interface ReportData {
+  title: string;
+  rows: ReportRow[];
+  _generated_at?: string;
 }

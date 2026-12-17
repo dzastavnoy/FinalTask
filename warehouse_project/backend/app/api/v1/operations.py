@@ -58,6 +58,9 @@ async def create_operation(
     recipient_id = body.get("recipient_id")
     comment = body.get("comment")
     client_operation_id = body.get("client_operation_id")
+    warehouse_id = body.get("warehouse_id")
+    source_warehouse_id = body.get("source_warehouse_id")
+    target_warehouse_id = body.get("target_warehouse_id")
 
     normalized_items = [
         OperationItemIn(product_id=item["product_id"], quantity=Decimal(str(item["quantity"])))
@@ -74,6 +77,9 @@ async def create_operation(
                 recipient_id=recipient_id,
                 comment=comment,
                 client_operation_id=client_operation_id,
+                warehouse_id=warehouse_id,
+                source_warehouse_id=source_warehouse_id,
+                target_warehouse_id=target_warehouse_id,
             )
         except WarehouseError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))

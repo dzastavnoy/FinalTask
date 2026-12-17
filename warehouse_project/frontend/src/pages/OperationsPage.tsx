@@ -1,10 +1,11 @@
 import { useState, useEffect, useCallback } from "react";
 import { useAuth } from "../AuthContext";
-import type { Operation } from "../types";
+import type { Operation, Warehouse } from "../types";
 
 export default function OperationsPage() {
   const { isAdmin } = useAuth();
   const [operations, setOperations] = useState<Operation[]>([]);
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [cancelingId, setCancelingId] = useState<number | null>(null);
@@ -13,25 +14,37 @@ export default function OperationsPage() {
   const [selectedOp, setSelectedOp] = useState<Operation | null>(null);
   const [filterType, setFilterType] = useState<string>("all");
 
-  const loadOperations = useCallback(async () => {
+  const loadData = useCallback(async () => {
     const token = localStorage.getItem("token");
     if (!token) return;
     try {
-      const res = await fetch("/api/v1/operations", {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json();
-      setOperations(data);
+      const [opsRes, whRes] = await Promise.all([
+        fetch("/api/v1/operations", {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        fetch("/api/v1/warehouses", {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      ]);
+      const opsData = await opsRes.json();
+      const whData = await whRes.json();
+      setOperations(opsData);
+      setWarehouses(whData);
     } catch {
-      setError("Не удалось загрузить операции");
+      setError("Не удалось загрузить данные");
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadOperations();
-  }, [loadOperations]);
+    loadData();
+  }, [loadData]);
+
+  const getWarehouseName = (id: number | null) => {
+    if (!id) return null;
+    return warehouses.find((w) => w.id === id)?.name || `Склад #${id}`;
+  };
 
   const handleCancel = async () => {
     if (!selectedOp || !cancelReason.trim()) return;
@@ -79,7 +92,7 @@ export default function OperationsPage() {
         <div className="flex items-center justify-between mb-6">
           <h2 className="text-lg font-semibold text-gray-800">📋 Журнал операций</h2>
           <div className="flex gap-2">
-            {["all", "RECEIPT", "ISSUE", "RETURN", "WRITEOFF", "ADJUSTMENT"].map((t) => (
+            {["all", "RECEIPT", "ISSUE", "RETURN", "WRITEOFF", "ADJUSTMENT", "TRANSFER"].map((t) => (
               <button
                 key={t}
                 onClick={() => setFilterType(t)}
@@ -112,6 +125,8 @@ export default function OperationsPage() {
                 key={op.id}
                 op={op}
                 isAdmin={isAdmin}
+                sourceWarehouseName={getWarehouseName(op.source_warehouse_id)}
+                targetWarehouseName={getWarehouseName(op.target_warehouse_id)}
                 onOpenDetail={() => setSelectedOp(op)}
                 onOpenCancel={() => { setSelectedOp(op); setShowCancelModal(true); setError(""); }}
                 onCancel={handleCancel}
@@ -153,7 +168,19 @@ export default function OperationsPage() {
                     )}
                   </span>
                 </div>
-                {selectedOp.recipient_id && (
+                {selectedOp.op_type === "TRANSFER" && (
+                  <>
+                    <div>
+                      <span className="text-gray-500">Откуда:</span>
+                      <span className="ml-2">{selectedOp.source_warehouse_id ? getWarehouseName(selectedOp.source_warehouse_id) : "—"}</span>
+                    </div>
+                    <div>
+                      <span className="text-gray-500">Куда:</span>
+                      <span className="ml-2">{selectedOp.target_warehouse_id ? getWarehouseName(selectedOp.target_warehouse_id) : "—"}</span>
+                    </div>
+                  </>
+                )}
+                {(selectedOp.op_type !== "TRANSFER") && selectedOp.recipient_id && (
                   <div>
                     <span className="text-gray-500">Получатель:</span>
                     <span className="ml-2">ID {selectedOp.recipient_id}</span>
@@ -175,14 +202,17 @@ export default function OperationsPage() {
 
               <h4 className="text-sm font-medium text-gray-700 mb-2">Позиции</h4>
               <div className="border border-gray-200 rounded-lg divide-y">
-                {selectedOp.items.map((item, idx) => (
-                  <div key={idx} className="px-4 py-2 flex items-center justify-between text-sm">
-                    <span>Товар #{item.product_id}</span>
-                    <span className="font-mono">
-                      {item.qty_delta > 0 ? "+" : ""}{item.qty_delta}
-                    </span>
-                  </div>
-                ))}
+                {selectedOp.items.map((item, idx) => {
+                  const whName = item.warehouse_id ? getWarehouseName(item.warehouse_id) : null;
+                  return (
+                    <div key={idx} className="px-4 py-2 flex items-center justify-between text-sm">
+                      <span>Товар #{item.product_id}{whName && <span className="text-gray-400 ml-2">({whName})</span>}</span>
+                      <span className="font-mono">
+                        {item.qty_delta > 0 ? "+" : ""}{item.qty_delta}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -244,6 +274,7 @@ function OpTypeBadge({ type }: { type: string }) {
     RETURN: "bg-blue-100 text-blue-700",
     WRITEOFF: "bg-orange-100 text-orange-700",
     ADJUSTMENT: "bg-purple-100 text-purple-700",
+    TRANSFER: "bg-teal-100 text-teal-700",
   };
   return (
     <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${colors[type] || "bg-gray-100 text-gray-700"}`}>
@@ -259,6 +290,7 @@ function opTypeLabel(type: string): string {
     RETURN: "Возврат",
     WRITEOFF: "Списание",
     ADJUSTMENT: "Инвентаризация",
+    TRANSFER: "Перемещение",
   };
   return labels[type] || type;
 }
@@ -266,6 +298,8 @@ function opTypeLabel(type: string): string {
 function OperationCard({
   op,
   isAdmin: canCancel,
+  sourceWarehouseName,
+  targetWarehouseName,
   onOpenDetail,
   onOpenCancel,
   onCancel,
@@ -275,6 +309,8 @@ function OperationCard({
 }: {
   op: Operation;
   isAdmin: boolean;
+  sourceWarehouseName: string | null;
+  targetWarehouseName: string | null;
   onOpenDetail: () => void;
   onOpenCancel: () => void;
   onCancel: () => void;
@@ -291,6 +327,11 @@ function OperationCard({
           <div className="text-sm text-gray-500">
             {new Date(op.created_at).toLocaleString("ru-RU")}
           </div>
+          {op.op_type === "TRANSFER" && sourceWarehouseName && targetWarehouseName && (
+            <div className="text-sm text-gray-600">
+              {sourceWarehouseName} → {targetWarehouseName}
+            </div>
+          )}
           <div className="text-sm text-gray-600">
             {op.items.length} поз.
           </div>

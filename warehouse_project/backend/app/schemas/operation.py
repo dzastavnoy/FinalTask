@@ -1,30 +1,33 @@
 from datetime import datetime
-from decimal import Decimal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 
 class OperationItemCreate(BaseModel):
-    product_id: int = Field(..., gt=0)
-    quantity: Decimal = Field(..., ne=0)
+    product_id: int
+    quantity: int
 
 
 class OperationCreate(BaseModel):
-    op_type: str = Field(..., pattern=r"^(RECEIPT|ISSUE|RETURN|WRITEOFF|ADJUSTMENT)$")
-    items: list[OperationItemCreate] = Field(..., min_length=1)
+    op_type: str
+    items: list[OperationItemCreate]
     recipient_id: int | None = None
     comment: str | None = None
+    warehouse_id: int | None = None
+    source_warehouse_id: int | None = None
+    target_warehouse_id: int | None = None
 
 
 class CancelRequest(BaseModel):
-    cancel_reason: str = Field(..., min_length=1, max_length=512)
+    cancel_reason: str
 
 
 class OperationItemResponse(BaseModel):
     id: int
     operation_id: int
     product_id: int
-    qty_delta: Decimal
+    warehouse_id: int | None
+    qty_delta: int
 
 
 class OperationResponse(BaseModel):

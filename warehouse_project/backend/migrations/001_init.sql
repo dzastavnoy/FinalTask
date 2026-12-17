@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS products (
     barcode     VARCHAR(64)    UNIQUE,
     name        VARCHAR(255)   NOT NULL,
     unit        VARCHAR(16)    NOT NULL DEFAULT 'шт',
-    min_stock   NUMERIC(12, 3) NOT NULL DEFAULT 0 CHECK (min_stock >= 0),
+    min_stock   INT            NOT NULL DEFAULT 0 CHECK (min_stock >= 0),
     is_archived BOOLEAN        NOT NULL DEFAULT FALSE,
     created_at  TIMESTAMPTZ    NOT NULL DEFAULT NOW()
 );
@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS recipients (
 
 CREATE TABLE IF NOT EXISTS stock_balances (
     product_id BIGINT         PRIMARY KEY REFERENCES products (id) ON DELETE RESTRICT,
-    quantity   NUMERIC(12, 3) NOT NULL DEFAULT 0 CHECK (quantity >= 0),
+    quantity   INT            NOT NULL DEFAULT 0 CHECK (quantity >= 0),
     updated_at TIMESTAMPTZ    NOT NULL DEFAULT NOW()
 );
 
@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS stock_operation_items (
     id           BIGSERIAL PRIMARY KEY,
     operation_id BIGINT         NOT NULL REFERENCES stock_operations (id) ON DELETE CASCADE,
     product_id   BIGINT         NOT NULL REFERENCES products (id),
-    qty_delta    NUMERIC(12, 3) NOT NULL CHECK (qty_delta <> 0),
+    qty_delta    INT            NOT NULL CHECK (qty_delta <> 0),
     UNIQUE (operation_id, product_id)
 );
 

@@ -75,15 +75,20 @@ async def create_product(
         )
         product = await cur.fetchone()
 
-        # Авто-создаём запись в stock_balances с нулевым остатком
+        # Авто-создаём записи в stock_balances для всех складов
         await cur.execute(
-            """
-            INSERT INTO stock_balances (product_id, quantity)
-            VALUES (%s, 0)
-            ON CONFLICT (product_id) DO NOTHING
-            """,
-            (product["id"],),
+            "SELECT id FROM warehouses WHERE is_active = TRUE"
         )
+        warehouses = await cur.fetchall()
+        for wh in warehouses:
+            await cur.execute(
+                """
+                INSERT INTO stock_balances (product_id, warehouse_id, quantity)
+                VALUES (%s, %s, 0)
+                ON CONFLICT (product_id, warehouse_id) DO NOTHING
+                """,
+                (product["id"], wh["id"]),
+            )
 
     return product
 

@@ -10,7 +10,8 @@ async def get_all_operations(conn: AsyncConnection) -> list[dict]:
             """
             SELECT id, op_type, user_id, recipient_id, comment,
                    is_cancelled, cancelled_by_user_id, cancelled_at,
-                   cancel_reason, created_at
+                   cancel_reason, created_at,
+                   source_warehouse_id, target_warehouse_id
             FROM stock_operations
             ORDER BY created_at DESC
             """
@@ -24,7 +25,8 @@ async def get_operation_by_id(conn: AsyncConnection, operation_id: int) -> dict 
             """
             SELECT id, op_type, user_id, recipient_id, comment,
                    is_cancelled, cancelled_by_user_id, cancelled_at,
-                   cancel_reason, created_at
+                   cancel_reason, created_at,
+                   source_warehouse_id, target_warehouse_id
             FROM stock_operations
             WHERE id = %s
             """,
@@ -39,7 +41,8 @@ async def get_operation_with_items(conn: AsyncConnection, operation_id: int) -> 
             """
             SELECT id, op_type, user_id, recipient_id, comment,
                    is_cancelled, cancelled_by_user_id, cancelled_at,
-                   cancel_reason, created_at
+                   cancel_reason, created_at,
+                   source_warehouse_id, target_warehouse_id
             FROM stock_operations
             WHERE id = %s
             """,
@@ -53,7 +56,7 @@ async def get_operation_with_items(conn: AsyncConnection, operation_id: int) -> 
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             """
-            SELECT id, operation_id, product_id, qty_delta
+            SELECT id, operation_id, product_id, warehouse_id, qty_delta
             FROM stock_operation_items
             WHERE operation_id = %s
             ORDER BY id ASC
@@ -82,7 +85,8 @@ async def cancel_operation(
             WHERE id = %s
             RETURNING id, op_type, user_id, recipient_id, comment,
                       is_cancelled, cancelled_by_user_id, cancelled_at,
-                      cancel_reason, created_at
+                      cancel_reason, created_at,
+                      source_warehouse_id, target_warehouse_id
             """,
             (admin_user_id, cancel_reason, operation_id),
         )

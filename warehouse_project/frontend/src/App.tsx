@@ -5,7 +5,9 @@ import DashboardPage from "./pages/DashboardPage";
 import ProductsPage from "./pages/ProductsPage";
 import OperationsPage from "./pages/OperationsPage";
 import RecipientsPage from "./pages/RecipientsPage";
+import WarehousesPage from "./pages/WarehousesPage";
 import OperationFormPage from "./pages/OperationFormPage";
+import ReportsPage from "./pages/ReportsPage";
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const { isAuthenticated } = useAuth();
@@ -70,10 +72,34 @@ export default function App() {
           }
         />
         <Route
+          path="/transfer"
+          element={
+            <RequireAuth>
+              <OperationFormPage opType="TRANSFER" />
+            </RequireAuth>
+          }
+        />
+        <Route
           path="/recipients"
           element={
             <RequireAuth>
               <RecipientsPage />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/warehouses"
+          element={
+            <RequireAuth>
+              <WarehousesPage />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/reports"
+          element={
+            <RequireAuth>
+              <ReportsPage />
             </RequireAuth>
           }
         />

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.api.deps import get_current_user, require_admin
 from app.repositories import product_repo
+from app.repositories import warehouse_repo
 
 router = APIRouter(prefix="/products", tags=["Products"])
 
@@ -50,6 +51,11 @@ async def get_product(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Товар id={product_id} не найден",
         )
+
+    # Добавляем остатки по складам
+    async with pool.connection() as conn:
+        balances = await warehouse_repo.get_product_balances_for_product(conn, product_id)
+    product["balances"] = balances
     return product
 
 

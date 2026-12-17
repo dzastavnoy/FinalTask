@@ -2,7 +2,7 @@
 
 ## О проекте
 
-Warehouse System — веб-приложение для складского учёта ТМЦ. Backend: Python 3.12, FastAPI, Psycopg 3 (чистый SQL, без ORM), PostgreSQL 16. Frontend: React 18, TypeScript, Vite, Tailwind CSS. Инфраструктура: Docker Compose, Nginx.
+Warehouse System — веб-приложение для складского учёта ТМЦ с поддержкой нескольких складов. Backend: Python 3.12, FastAPI, Psycopg 3 (чистый SQL, без ORM), PostgreSQL 16. Frontend: React 18, TypeScript, Vite, Tailwind CSS. Инфраструктура: Docker Compose, Nginx.
 
 ## Структура репозитория
 
@@ -90,9 +90,29 @@ cd backend && ruff check app tests && ruff format --check app tests
 |---|---|---|
 | CRUD товаров | ✅ | ❌ (403) |
 | CRUD получателей | ✅ | ❌ (403) |
-| Операции (RECEIPT, ISSUE, RETURN, WRITEOFF, ADJUSTMENT) | ✅ | ✅ |
+| CRUD складов | ✅ | ❌ (403) |
+| Операции (RECEIPT, ISSUE, RETURN, WRITEOFF, ADJUSTMENT, TRANSFER) | ✅ | ✅ |
 | Отмена операций | ✅ | ❌ (403) |
 | Просмотр операций | ✅ | ✅ |
+
+## Склады
+
+Проект поддерживает несколько складов. Каждый товар хранится отдельно на каждом складе.
+
+- **Демо-склады**: "Основной склад", "Склад Юг", "Склад Север"
+- **Остатки**: `stock_balances` имеет composite PK `(product_id, warehouse_id)`
+- **Перемещение (TRANSFER)**: уменьшает остаток на складе-источнике, увеличивает на складе-получателе, сохраняя общее количество
+
+## Операции
+
+| Тип | Описание | Склад | Получатель | Комментарий |
+|---|---|---|---|---|
+| RECEIPT | Приёмка | ✅ обязателен | ❌ | Опционально |
+| ISSUE | Выдача | ✅ обязателен | ✅ обязателен | Опционально |
+| RETURN | Возврат | ✅ обязателен | ✅ обязателен | Опционально |
+| WRITEOFF | Списание | ✅ обязателен | ❌ | ✅ обязателен |
+| ADJUSTMENT | Инвентаризация | ✅ обязателен | ❌ | ✅ обязателен |
+| TRANSFER | Перемещение | source + target | ❌ | Опционально |
 
 ## Демо-данные
 
