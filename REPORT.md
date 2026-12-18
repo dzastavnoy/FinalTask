@@ -262,3 +262,89 @@ async def execute_stock_operation(
 Все данные из v1 (остатки, операции, позиции) сохранены и автоматически привязаны к складу с `id=1` («Основной склад»). Старые операции отображаются как выполненные на основном складе.
 
 *Отчёт сгенерирован: 2026-12-18*
+
+---
+
+# Отчёт: Сессия 18.12.2026 — фиксы TRANSFER и отчётов, коммит v2
+
+## 1. Переход на тег v2
+
+- Переключён репозиторий на тег `v2` (`git checkout v2`)
+- Контейнеры пересобраны (`docker-compose up --build -d`)
+- **База данных сохранена** — volume `warehouse_project_pg_data` не удалялся
+
+## 2. Баг: TRANSFER падает с 500 Internal Server Error
+
+### Симптомы
+
+При создании операции перемещения между складами фронтенд получает:
+```
+Unexpected token 'I', "Internal S"... is not valid JSON
+```
+
+### Причина
+
+В логах бэкенда:
+```
+psycopg.errors.UniqueViolation: duplicate key value violates unique constraint "stock_operations_tmp_pkey"
+DETAIL: Key (id)=(1) already exists.
+```
+
+**Механизм бага:**
+1. Миграция `003_add_warehouses.sql` создаёт новую таблицу `stock_operations_tmp` с `BIGSERIAL`
+2. Данные копируются из старой `stock_operations` (где уже есть записи с `id=1,2,3`)
+3. Старая таблица удаляется (`DROP TABLE stock_operations CASCADE`)
+4. Новая переименовывается (`ALTER TABLE stock_operations_tmp RENAME TO stock_operations`)
+5. **Sequence для `BIGSERIAL` не скорректирована** — она начинается с `1`, хотя в таблице уже есть `id=1`
+6. При следующей вставке sequence генерирует `id=1` → конфликт с существующей записью
+
+### Исправление
+
+**В БД (на лету):**
+```sql
+SELECT setval(pg_get_serial_sequence('stock_operations', 'id'), 3);
+```
+
+**В миграции (навсегда):**
+```sql
+-- После ALTER TABLE stock_operations_tmp RENAME TO stock_operations;
+SELECT setval(pg_get_serial_sequence('stock_operations', 'id'),
+    COALESCE((SELECT MAX(id) FROM stock_operations), 0));
+```
+
+## 3. Баг: целые числа в отчётах отображаются как `2.0`
+
+### Симптомы
+
+В отчётах (приёмка, выдача, остатки) количество товаров, измеряемых штуками, выводится в десятичном виде: `2.0` вместо `2`.
+
+### Причина
+
+Функция `_format_rows()` в `report_service.py` делает `str(value)` для всех числовых полей. Если psycopg возвращает `INT` как `float` (например `2.0`), `str(2.0)` → `"2.0"`.
+
+### Исправление
+
+Добавлена проверка в `_format_rows()`:
+```python
+elif isinstance(value, float):
+    if value == int(value):
+        formatted[key] = str(int(value))
+    else:
+        formatted[key] = str(value)
+```
+
+## 4. Коммит и пуш
+
+- Фиксы закоммичены: `5e11781` — "fix: migration sequence BIGSERIAL, integer display in reports, add migration docs"
+- Пушнут в `master`
+- Перезапись тега `v2` — не удалась (ошибка прав), тег остаётся на `cf20151`
+
+## 5. Итоговые изменения в файлах
+
+| Файл | Изменения |
+|---|---|
+| `migrations/003_add_warehouses.sql` | +3 строки: `setval()` после переименования таблицы |
+| `services/report_service.py` | +6 строк: корректная обработка целых float-значений |
+| `REPORT.md` | +135 строк: отчёт по миграции v1→v2 |
+
+*Отчёт сгенерирован: 2026-12-18*
