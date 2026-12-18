@@ -16,6 +16,12 @@ def _format_rows(rows: list[dict]) -> list[dict]:
                 formatted[key] = value.strftime("%Y-%m-%d %H:%M")
             elif value is None:
                 formatted[key] = "—"
+            elif isinstance(value, float):
+                # Целые числа, пришедшие как float (например, INT из psycopg)
+                if value == int(value):
+                    formatted[key] = str(int(value))
+                else:
+                    formatted[key] = str(value)
             else:
                 formatted[key] = str(value)
         result.append(formatted)

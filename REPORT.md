@@ -127,3 +127,138 @@
 ---
 
 *Отчёт сгенерирован: 2026-12-13*
+
+---
+
+# Отчёт: Миграция схемы — один склад → множество складов (v1 → v2)
+
+## 1. Контекст
+
+**Теги:** `v1` (один склад, `NUMERIC(12,3)` для quantities) → `v2` (множество складов, `INT`, TRANSFER, отчёты)
+
+**Миграция applied:** один SQL-файл `003_add_warehouses.sql`, применяется автоматически при старте бэкенда через `migrate.py`.
+
+---
+
+## 2. SQL-миграция: `003_add_warehouses.sql`
+
+### 2.1 Создана таблица `warehouses`
+
+```sql
+CREATE TABLE warehouses (
+    id         BIGSERIAL PRIMARY KEY,
+    name       VARCHAR(128) NOT NULL UNIQUE,
+    is_active  BOOLEAN      NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+```
+
+Вставлены 3 склада по умолчанию: «Основной склад», «Склад Юг», «Склад Север».
+
+### 2.2 `stock_balances` — из одной записи → на каждый склад
+
+| Шаг | SQL |
+|---|---|
+| Добавить колонку | `ALTER TABLE stock_balances ADD COLUMN IF NOT EXISTS warehouse_id BIGINT REFERENCES warehouses(id)` |
+| Перенести старые данные | `UPDATE stock_balances SET warehouse_id = 1 WHERE warehouse_id IS NULL` |
+| Сделать обязательным | `ALTER TABLE stock_balances ALTER COLUMN warehouse_id SET NOT NULL` |
+| Изменить PK | `DROP CONSTRAINT stock_balances_pkey; ADD PRIMARY KEY (product_id, warehouse_id)` |
+
+**Ключевой момент:** все существующие остатки из v1 стали привязаны к складу `id=1`. Данные не потерялись.
+
+### 2.3 `stock_operation_items` — привязка к складу
+
+| Шаг | SQL |
+|---|---|
+| Добавить колонку | `ALTER TABLE stock_operation_items ADD COLUMN IF NOT EXISTS warehouse_id BIGINT REFERENCES warehouses(id)` |
+| Изменить unique | `DROP CONSTRAINT stock_operation_items_operation_id_product_id_key; ADD UNIQUE (operation_id, product_id, warehouse_id)` |
+
+### 2.4 `stock_operations` — поля для TRANSFER
+
+Добавлены `source_warehouse_id` и `target_warehouse_id`. Таблицу нельзя было изменить через `ALTER` из-за `CHECK`-ограничения на `op_type` (нужно добавить `TRANSFER`), поэтому использован pattern **create-copy-rename**:
+
+1. Создана `stock_operations_tmp` с обновлённым `CHECK ('RECEIPT','ISSUE','RETURN','WRITEOFF','ADJUSTMENT','TRANSFER')`
+2. `INSERT INTO stock_operations_tmp SELECT ... FROM stock_operations`
+3. `DROP TABLE stock_operations CASCADE`
+4. `ALTER TABLE stock_operations_tmp RENAME TO stock_operations`
+
+### 2.5 Индексы и уникальность
+
+```sql
+CREATE INDEX ON stock_operation_items (operation_id);
+CREATE INDEX ON stock_operation_items (product_id);
+CREATE INDEX ON stock_operation_items (warehouse_id);
+CREATE INDEX ON stock_balances (product_id);
+CREATE INDEX ON stock_balances (warehouse_id);
+CREATE UNIQUE INDEX ON stock_operations (client_operation_id) WHERE client_operation_id IS NOT NULL;
+```
+
+---
+
+## 3. Изменения в Python-коде
+
+### 3.1 Repositories
+
+| Файл | Что изменилось |
+|---|---|
+| `operation_repo.py` | Все SELECT включают `source_warehouse_id`, `target_warehouse_id`; `stock_operation_items` — `warehouse_id` |
+| `product_repo.py` | Авто-создание баланса: вместо 1 записи — цикл по всем складам |
+| `warehouse_repo.py` | **Новый файл** — CRUD складов, `get_product_balances_for_warehouse`, `get_balance` |
+| `report_repo.py` | **Новый файл** — отчёты по приёмке/выдаче/остаткам (JOIN с `warehouses`) |
+
+### 3.2 Schemas
+
+| Файл | Изменения |
+|---|---|
+| `operation.py` | `Decimal` → `INT`; добавлены `warehouse_id`, `source_warehouse_id`, `target_warehouse_id`; `warehouse_id` в `OperationItemResponse` |
+| `warehouse.py` | **Новый файл** — `WarehouseCreate`, `WarehouseUpdate`, `WarehouseResponse`, `ProductWarehouseBalance` |
+
+### 3.3 Services
+
+**`warehouse_service.py`** — ключевые изменения:
+
+```python
+# Новая сигнатура
+async def execute_stock_operation(
+    ...,
+    warehouse_id: int | None = None,
+    source_warehouse_id: int | None = None,
+    target_warehouse_id: int | None = None,
+):
+```
+
+| Логика | Было (v1) | Стало (v2) |
+|---|---|---|
+| Валидация | нет | `warehouse_id` обязателен для обычных операций; `source`+`target` для TRANSFER |
+| Проверка остатков | `WHERE product_id = %s` | `WHERE product_id = %s AND warehouse_id = %s` |
+| TRANSFER | не было | Уменьшение на source + увеличение на target в одной транзакции |
+| Баланс | 1 запись на товар | 1 запись на **(товар, склад)** |
+| Типы | `Decimal` | `INT` |
+| `_calculate_delta` | `Decimal` | `INT` |
+
+**`report_service.py`** — **новый файл**:
+- `generate_receipt_report(conn, year, month)` — отчёт по приёмке за месяц
+- `generate_issue_report(conn, year, month)` — отчёт по выдаче за месяц
+- `generate_balance_report(conn)` — остатки товаров по складам
+
+**`cancel_stock_operation`** — отмена теперь работает по `(product_id, warehouse_id)`, загружает `warehouse_id` из items.
+
+---
+
+## 4. Итоговая структура изменений
+
+| Категория | Файлов | Описание |
+|---|---|---|
+| SQL-миграции | +1 новый | `003_add_warehouses.sql` |
+| Repositories | +2 новых, 2 изменены | `warehouse_repo.py`, `report_repo.py`, изменены `operation_repo.py`, `product_repo.py` |
+| Schemas | +1 новый, 1 изменён | `warehouse.py`, изменён `operation.py` |
+| Services | +1 новый, 1 изменён | `report_service.py`, изменён `warehouse_service.py` |
+| API | изменён | router для складов + маршруты для отчётов |
+
+---
+
+## 5. Сохранность данных
+
+Все данные из v1 (остатки, операции, позиции) сохранены и автоматически привязаны к складу с `id=1` («Основной склад»). Старые операции отображаются как выполненные на основном складе.
+
+*Отчёт сгенерирован: 2026-12-18*

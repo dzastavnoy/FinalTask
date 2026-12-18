@@ -80,6 +80,9 @@ FROM stock_operations;
 DROP TABLE stock_operations CASCADE;
 ALTER TABLE stock_operations_tmp RENAME TO stock_operations;
 
+-- Восстанавливаем sequence BIGSERIAL на максимальный id
+SELECT setval(pg_get_serial_sequence('stock_operations', 'id'), COALESCE((SELECT MAX(id) FROM stock_operations), 0));
+
 -- Восстанавливаем FK для stock_operation_items
 ALTER TABLE stock_operation_items
     ADD CONSTRAINT stock_operation_items_operation_id_fkey
